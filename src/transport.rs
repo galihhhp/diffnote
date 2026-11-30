@@ -273,16 +273,14 @@ pub fn candidates(
     agent_name: &str,
 ) -> Vec<Candidate> {
     let mut found = Vec::new();
-    if adapters.iter().any(|name| name == "rex")
-        && std::env::var_os("REX_SESSION").is_some()
-    {
+    if adapters.iter().any(|name| name == "rex") && in_rex() {
         found.extend(rex_candidates(repo, agents));
     }
     if adapters.iter().any(|name| name == "tmux") && std::env::var_os("TMUX").is_some() {
         found.extend(tmux_candidates(agents));
     }
     found.sort_by_key(|a| std::cmp::Reverse(a.active));
-    if std::env::var_os("REX_SESSION").is_some() && which("rex") {
+    if (in_rex() && which("rex")) || std::env::var_os("TMUX").is_some() {
         found.push(Candidate {
             label: format!("New tab: {} with these comments", agent_name),
             active: false,
@@ -333,6 +331,26 @@ fn inbox_file(repo: &Path, payload: &str) -> Result<std::path::PathBuf> {
     Ok(path)
 }
 
+fn in_rex() -> bool {
+    std::env::var_os("REX_SESSION").is_some() || std::env::var_os("REX_BLOCK").is_some()
+}
+
+fn rex_session() -> Option<String> {
+    if let Ok(session) = std::env::var("REX_SESSION")
+        && !session.is_empty()
+    {
+        return Some(session);
+    }
+    let block = std::env::var("REX_BLOCK").ok()?;
+    if block.is_empty() {
+        return None;
+    }
+    let out = run_with_stdin("rex", &["block", "inspect", &block, "--json"], "").ok()?;
+    let value: serde_json::Value = serde_json::from_slice(&out).ok()?;
+    let session = value["session_id"].as_str()?.to_string();
+    (!session.is_empty()).then_some(session)
+}
+
 fn which(program: &str) -> bool {
     let path = std::env::var("PATH").unwrap_or_default();
     path.split(':').any(|dir| Path::new(dir).join(program).is_file())
@@ -367,7 +385,7 @@ fn spawn_new_tab(
     command_template: &str,
     agent_name: &str,
 ) -> Result<String> {
-    let session = std::env::var("REX_SESSION").unwrap_or_default();
+    let session = rex_session().unwrap_or_default();
     let file = inbox_file(repo, payload)?;
     let command = render_template(command_template, &file);
     if session.is_empty() {
@@ -434,8 +452,11 @@ pub fn open_editor(
     line: usize,
     placement: EditorPlacement,
     editor: &str,
+    paired_session: Option<&str>,
 ) -> Result<std::path::PathBuf> {
-    let session = std::env::var("REX_SESSION").unwrap_or_default();
+    let session = rex_session()
+        .or_else(|| paired_session.filter(|value| !value.is_empty()).map(str::to_string))
+        .unwrap_or_default();
     if session.is_empty() && std::env::var_os("TMUX").is_none() {
         return Err(anyhow!(
             "editor open needs Rex or tmux; use the inbox/clipboard targets instead"

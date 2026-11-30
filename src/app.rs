@@ -631,12 +631,17 @@ impl App {
         } else {
             index_line
         };
+        let paired = match &self.target {
+            Some(Target::Rex { session, .. }) => Some(session.as_str()),
+            _ => None,
+        };
         match transport::open_editor(
             &self.repo,
             &entry.path,
             line,
             placement,
             &self.config.editor_command,
+            paired,
         ) {
             Ok(marker) => {
                 self.edit_marker = Some(marker);
