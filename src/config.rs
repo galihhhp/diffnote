@@ -53,6 +53,7 @@ fn default_keys() -> HashMap<String, String> {
         ("toggle_comments", "b"),
         ("goto_file", "o"),
         ("focus_comments", "p"),
+        ("focus_pulls", "P"),
         ("toggle_whole_file", "M"),
         ("edit_comment", "m"),
         ("resend_comments", "R"),
@@ -85,6 +86,8 @@ fn default_keys() -> HashMap<String, String> {
         ("pull", "gl"),
         ("visual_select", "V"),
         ("stage_selection", "A"),
+        ("blame", "B"),
+        ("commit_info", "K"),
     ];
     pairs
         .iter()

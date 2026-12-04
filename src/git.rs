@@ -687,6 +687,72 @@ pub fn commit_diff(repo: &Path, sha: &str) -> Result<String> {
     )
 }
 
+#[derive(Clone, Debug)]
+pub struct Blame {
+    pub sha: String,
+    pub short: String,
+    pub author: String,
+    pub age: String,
+}
+
+fn age_label(time: u64) -> String {
+    if time == 0 {
+        return String::new();
+    }
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|span| span.as_secs())
+        .unwrap_or(time);
+    let days = now.saturating_sub(time) / 86_400;
+    match days {
+        0 => "today".to_string(),
+        1..=30 => format!("{}d", days),
+        31..=364 => format!("{}mo", days / 30),
+        _ => format!("{}y", days / 365),
+    }
+}
+
+pub fn blame_line(repo: &Path, path: &str, line: usize) -> Option<Blame> {
+    let range = format!("{},{}", line, line);
+    let raw = run(repo, &["blame", "--porcelain", "-L", &range, "--", path]).ok()?;
+    let sha = raw.lines().next()?.split_whitespace().next()?.to_string();
+    if sha.len() < 7 || sha.bytes().all(|byte| byte == b'0') {
+        return None;
+    }
+    let mut author = String::new();
+    let mut time = 0u64;
+    for row in raw.lines().skip(1) {
+        if row.starts_with('\t') {
+            break;
+        }
+        if let Some(value) = row.strip_prefix("author ") {
+            author = value.to_string();
+        } else if let Some(value) = row.strip_prefix("author-time ") {
+            time = value.trim().parse().unwrap_or(0);
+        }
+    }
+    Some(Blame {
+        short: sha.chars().take(7).collect(),
+        sha,
+        author,
+        age: age_label(time),
+    })
+}
+
+pub fn commit_summary(repo: &Path, sha: &str) -> Result<String> {
+    run(
+        repo,
+        &[
+            "show",
+            "--stat",
+            "--date=short",
+            "--no-ext-diff",
+            "--format=commit %h%nAuthor: %an <%ae>%nDate:   %ad%n%n    %s%n%n%b",
+            sha,
+        ],
+    )
+}
+
 pub fn diff_text(repo: &Path, path: &str, section: Section, context: usize) -> Result<String> {
     if section == Section::Untracked {
         let content = std::fs::read_to_string(repo.join(path)).unwrap_or_default();
@@ -771,8 +837,8 @@ pub fn commit(repo: &Path, message: &str) -> Result<String> {
 mod tests {
     use super::{
         abort_op, augment_path, checkout_side, conflict_count, continue_op, current_op,
-        diff_text, discard_file, run, run_shell, snapshot, stage_patch, strip_ansi,
-        worktree_line, Op, Section,
+        blame_line, commit_summary, diff_text, discard_file, run, run_shell, snapshot,
+        stage_patch, strip_ansi, worktree_line, age_label, Op, Section,
     };
     use std::path::Path;
     use std::process::Command;
@@ -799,6 +865,38 @@ mod tests {
         assert!(snapshot(&repo).unwrap().files.is_empty());
         let _ = std::fs::remove_dir_all(&repo);
     }
+
+    #[test]
+    fn age_label_buckets_days() {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        assert_eq!(age_label(0), "");
+        assert_eq!(age_label(now), "today");
+        assert_eq!(age_label(now - 86_400 * 3), "3d");
+        assert_eq!(age_label(now - 86_400 * 70), "2mo");
+        assert_eq!(age_label(now - 86_400 * 800), "2y");
+    }
+
+    #[test]
+    fn blame_line_names_the_commit_that_touched_the_line() {
+        let repo = scratch("blame");
+        run(&repo, &["reset", "-q", "--hard"]).unwrap();
+        let blame = blame_line(&repo, "a.txt", 3).unwrap();
+        assert_eq!(blame.author, "t");
+        assert_eq!(blame.age, "today");
+        assert_eq!(blame.short.len(), 7);
+        assert!(blame.sha.starts_with(&blame.short));
+        let summary = commit_summary(&repo, &blame.sha).unwrap();
+        assert!(summary.contains("init"));
+        assert!(summary.contains("a.txt"));
+        assert!(blame_line(&repo, "a.txt", 99).is_none());
+        std::fs::write(repo.join("a.txt"), "l1\nl2\nfresh\nl4\nl5\nl6\nl7\nl8\n").unwrap();
+        assert!(blame_line(&repo, "a.txt", 3).is_none());
+        let _ = std::fs::remove_dir_all(&repo);
+    }
+
 
     fn scratch(tag: &str) -> std::path::PathBuf {
         let path = std::env::temp_dir().join(format!("dn-map-{}-{}", tag, std::process::id()));

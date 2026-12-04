@@ -28,6 +28,7 @@ pub enum Mode {
     History,
     DiffSearch,
     CommentPanel,
+    PullPanel,
     CommandOutput,
     BranchInput,
     BasePicker,
@@ -116,6 +117,14 @@ pub struct App {
     pub stash_pick: usize,
     pub merge_state: Option<String>,
     pub conflict_count: usize,
+    pub pulls: Vec<crate::pulls::Pull>,
+    pub pull_pick: usize,
+    pub pulls_error: Option<String>,
+    pub pulls_fetcher: crate::pulls::Fetcher,
+    pub blame: Option<git::Blame>,
+    pub blame_visible: bool,
+    pub blame_cache: HashMap<(String, usize), Option<git::Blame>>,
+    pub pager: bool,
 }
 
 pub fn doc_key(entry: &FileEntry) -> String {
@@ -214,6 +223,14 @@ impl App {
             stash_pick: 0,
             merge_state: None,
             conflict_count: 0,
+            pulls: Vec::new(),
+            pull_pick: 0,
+            pulls_error: None,
+            pulls_fetcher: crate::pulls::Fetcher::default(),
+            blame: None,
+            blame_visible: true,
+            blame_cache: HashMap::new(),
+            pager: false,
         };
         app.refresh()?;
         app.candidates = transport::candidates(
@@ -237,6 +254,45 @@ impl App {
         Ok(app)
     }
 
+    pub fn new_pager(root: &Path, raw: String) -> Result<App> {
+        let mut app = App::new(root, None, None)?;
+        app.pager = true;
+        app.outside_repo = false;
+        app.view = View::Review;
+        app.load_pager(raw);
+        app.status = "pager mode · B blame · K commit · q quit".to_string();
+        Ok(app)
+    }
+
+    fn load_pager(&mut self, raw: String) {
+        let path = raw
+            .lines()
+            .find_map(|line| line.strip_prefix("+++ b/"))
+            .map(str::to_string)
+            .or_else(|| {
+                raw.lines()
+                    .find_map(|line| line.strip_prefix("diff --git a/"))
+                    .and_then(|rest| rest.split(" b/").next())
+                    .map(str::to_string)
+            })
+            .unwrap_or_else(|| "stdin".to_string());
+        let entry = FileEntry {
+            path: path.clone(),
+            section: Section::Review,
+            status: "M".to_string(),
+        };
+        let doc = crate::diff::parse(&raw, &path);
+        let lines: Vec<String> = doc.lines.iter().map(|line| line.text.clone()).collect();
+        let key = doc_key(&entry);
+        self.tokens
+            .insert(key.clone(), crate::highlight::highlight(&path, &lines));
+        self.docs.insert(key, doc);
+        self.snapshot.files = vec![entry];
+        self.selected = 0;
+        self.cursor = 0;
+        self.h_scroll = 0;
+    }
+
     pub fn current_file(&self) -> Option<&FileEntry> {
         self.snapshot.files.get(self.selected)
     }
@@ -247,6 +303,9 @@ impl App {
     }
 
     pub fn refresh(&mut self) -> Result<()> {
+        if self.pager {
+            return Ok(());
+        }
         if git::root_in(&self.repo).is_err() {
             self.outside_repo = true;
             self.snapshot = Snapshot {
@@ -262,6 +321,8 @@ impl App {
         self.snapshot = git::snapshot(&self.repo)?;
         self.docs.clear();
         self.hashes.clear();
+        self.blame_cache.clear();
+        self.blame = None;
         self.tokens.clear();
         let entries = self.snapshot.files.clone();
         for entry in &entries {
@@ -336,6 +397,7 @@ impl App {
             Mode::History => self.handle_history(&pressed),
             Mode::DiffSearch => self.handle_search(&pressed, key),
             Mode::CommentPanel => self.handle_comment_panel(&pressed),
+            Mode::PullPanel => self.handle_pull_panel(&pressed),
             Mode::CommandOutput => {
                 if pressed == "Esc" || pressed == "q" || pressed == self.config.key("quit") {
                     self.mode = Mode::Normal;
@@ -532,11 +594,21 @@ impl App {
             }
             "quit" => self.should_quit = true,
             "toggle_view" => {
+                if self.pager {
+                    self.status = "pager mode: review only".to_string();
+                    return;
+                }
                 self.view = match self.view {
                     View::Review => View::Git,
                     View::Git => View::Review,
                 }
             }
+            "blame" => {
+                self.blame_visible = !self.blame_visible;
+                let state = if self.blame_visible { "on" } else { "off" };
+                self.status = format!("inline blame: {}", state);
+            }
+            "commit_info" => self.open_commit_info(),
             "next_hunk" => self.jump_hunk(1),
             "prev_hunk" => self.jump_hunk(-1),
             "next_file" => self.move_file(1),
@@ -577,6 +649,7 @@ impl App {
             "toggle_comments" => self.show_comments = !self.show_comments,
             "goto_file" => self.open_file_picker(),
             "focus_comments" => self.focus_comments(),
+            "focus_pulls" => self.focus_pulls(),
             "edit_comment" => self.start_edit_comment(),
             "resend_comments" => self.resend_comments(),
             "history" => self.open_history(),
@@ -834,6 +907,96 @@ impl App {
             .to_string();
     }
 
+    pub fn poll_pulls(&mut self) {
+        if self.pager {
+            return;
+        }
+        if let Some(result) = self.pulls_fetcher.poll() {
+            match result {
+                Ok(pulls) => {
+                    if self.pull_pick >= pulls.len() {
+                        self.pull_pick = pulls.len().saturating_sub(1);
+                    }
+                    self.pulls = pulls;
+                    self.pulls_error = None;
+                }
+                Err(error) => self.pulls_error = Some(error),
+            }
+        }
+        if self.pulls_fetcher.due() {
+            self.pulls_fetcher.start();
+        }
+    }
+
+    fn focus_pulls(&mut self) {
+        if self.pulls.is_empty() {
+            self.pulls_fetcher.force();
+            self.status = match &self.pulls_error {
+                Some(error) => format!("prs: {}", error),
+                None if self.pulls_fetcher.loading() => "prs: loading".to_string(),
+                None => "no open prs".to_string(),
+            };
+            return;
+        }
+        if self.pull_pick >= self.pulls.len() {
+            self.pull_pick = 0;
+        }
+        self.mode = Mode::PullPanel;
+        self.status = "prs: j/k select, Enter open in browser, y copy url, r refresh, Esc back"
+            .to_string();
+    }
+
+    fn handle_pull_panel(&mut self, pressed: &str) {
+        if pressed == "Esc"
+            || pressed == "q"
+            || pressed == self.config.key("cancel")
+            || pressed == self.config.key("focus_pulls")
+        {
+            self.mode = Mode::Normal;
+            return;
+        }
+        let length = self.pulls.len();
+        if pressed == "Up" || pressed == self.config.key("up") {
+            self.pull_pick = self.pull_pick.saturating_sub(1);
+            return;
+        }
+        if pressed == "Down" || pressed == self.config.key("down") {
+            self.pull_pick = (self.pull_pick + 1).min(length.saturating_sub(1));
+            return;
+        }
+        if pressed == "r" || pressed == self.config.key("refresh") {
+            self.pulls_fetcher.force();
+            self.status = "refreshing prs".to_string();
+            return;
+        }
+        let Some(pull) = self.pulls.get(self.pull_pick).cloned() else {
+            self.mode = Mode::Normal;
+            return;
+        };
+        if pressed == self.config.key("copy") {
+            match transport::send(
+                &Target::Clipboard,
+                &pull.url,
+                SendMode::Queue,
+                &self.repo,
+                &self.config,
+            ) {
+                Ok(message) => self.status = message,
+                Err(error) => self.status = error.to_string(),
+            }
+            return;
+        }
+        if pressed == "Enter" || pressed == self.config.key("confirm") {
+            match crate::pulls::open(&pull.url) {
+                Ok(()) => {
+                    self.status = format!("#{} {} opened", pull.number, pull.repo);
+                    self.mode = Mode::Normal;
+                }
+                Err(error) => self.status = format!("open failed: {}", error),
+            }
+        }
+    }
+
     fn handle_comment_panel(&mut self, pressed: &str) {
         if pressed == "Esc"
             || pressed == "q"
@@ -885,7 +1048,9 @@ impl App {
             if self.comments.items.is_empty() {
                 self.mode = Mode::Normal;
             }
+            return;
         }
+        self.handle_normal(pressed);
     }
 
     fn open_base_picker(&mut self) {
@@ -1064,7 +1229,7 @@ impl App {
     }
 
     pub fn poll_tree(&mut self) {
-        if self.mode != Mode::Normal {
+        if self.mode != Mode::Normal || self.pager {
             return;
         }
         if self.last_tree_check.elapsed() < std::time::Duration::from_millis(900) {
@@ -1080,6 +1245,56 @@ impl App {
         }
         match self.refresh() {
             Ok(()) => self.status = "auto-refreshed: files changed".to_string(),
+            Err(error) => self.status = error.to_string(),
+        }
+    }
+
+    pub fn poll_blame(&mut self) {
+        if self.pager || !self.blame_visible {
+            self.blame = None;
+            return;
+        }
+        let Some((path, number)) = self.cursor_line() else {
+            self.blame = None;
+            return;
+        };
+        self.blame = self.lookup_blame(&path, number);
+    }
+
+    fn cursor_line(&self) -> Option<(String, usize)> {
+        let entry = self.current_file()?;
+        let doc = self.current_doc()?;
+        let line = doc.lines.get(self.cursor)?;
+        let number = line.new_no.or(line.old_no)?;
+        Some((entry.path.clone(), number))
+    }
+
+    fn lookup_blame(&mut self, path: &str, number: usize) -> Option<git::Blame> {
+        let key = (path.to_string(), number);
+        if let Some(cached) = self.blame_cache.get(&key) {
+            return cached.clone();
+        }
+        let computed = git::blame_line(&self.repo, path, number);
+        self.blame_cache.insert(key, computed.clone());
+        computed
+    }
+
+    fn open_commit_info(&mut self) {
+        let Some((path, number)) = self.cursor_line() else {
+            self.status = "no line under the cursor".to_string();
+            return;
+        };
+        let Some(blame) = self.lookup_blame(&path, number) else {
+            self.status = format!("no commit for {}:{}", path, number);
+            return;
+        };
+        match git::commit_summary(&self.repo, &blame.sha) {
+            Ok(output) => {
+                self.command_title =
+                    format!("commit {} · {} · {}", blame.short, blame.author, blame.age);
+                self.command_output = output;
+                self.mode = Mode::CommandOutput;
+            }
             Err(error) => self.status = error.to_string(),
         }
     }
@@ -1956,4 +2171,91 @@ impl App {
         }
     }
 
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::diff::LineKind;
+    use std::process::Command;
+
+    fn scratch(tag: &str) -> PathBuf {
+        let path = std::env::temp_dir().join(format!("dn-app-{}-{}", tag, std::process::id()));
+        let _ = std::fs::remove_dir_all(&path);
+        std::fs::create_dir_all(&path).unwrap();
+        for args in [
+            vec!["init", "-q"],
+            vec!["config", "user.email", "t@t"],
+            vec!["config", "user.name", "Reviewer"],
+        ] {
+            Command::new("git").args(&args).current_dir(&path).status().unwrap();
+        }
+        std::fs::write(path.join("a.txt"), "l1\nl2\nl3\nl4\nl5\nl6\n").unwrap();
+        Command::new("git").args(["add", "."]).current_dir(&path).status().unwrap();
+        Command::new("git")
+            .args(["commit", "-qm", "seed"])
+            .current_dir(&path)
+            .status()
+            .unwrap();
+        path
+    }
+
+    #[test]
+    fn blame_follows_the_cursor() {
+        let repo = scratch("blame");
+        std::fs::write(repo.join("a.txt"), "l1\nl2\nCHANGED\nl4\nl5\nl6\n").unwrap();
+        let mut app = App::new(&repo, None, None).unwrap();
+        app.selected = app
+            .snapshot
+            .files
+            .iter()
+            .position(|entry| entry.path == "a.txt")
+            .unwrap();
+        let context = app
+            .current_doc()
+            .unwrap()
+            .lines
+            .iter()
+            .position(|line| line.kind == LineKind::Context)
+            .unwrap();
+        app.view = View::Review;
+        for _ in 0..context {
+            app.move_cursor(1);
+        }
+        assert_eq!(app.cursor, context);
+        app.poll_blame();
+        let blame = app.blame.clone().expect("blame on a committed line");
+        assert_eq!(blame.author, "Reviewer");
+        assert_eq!(blame.short.len(), 7);
+        app.move_cursor(-1);
+        app.poll_blame();
+        assert!(app.blame.is_none());
+        app.blame_visible = false;
+        app.cursor = context;
+        app.poll_blame();
+        assert!(app.blame.is_none());
+        let _ = std::fs::remove_dir_all(&repo);
+    }
+
+    #[test]
+    fn pager_loads_a_piped_patch() {
+        let root = std::env::temp_dir().join(format!("dn-app-pager-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let raw = "diff --git a/sample.txt b/sample.txt\n--- a/sample.txt\n+++ b/sample.txt\n@@ -1,2 +1,2 @@\n one\n-two\n+three\n";
+        let mut app = App::new_pager(&root, raw.to_string()).unwrap();
+        assert!(app.pager);
+        assert_eq!(app.snapshot.files.len(), 1);
+        assert_eq!(app.snapshot.files[0].path, "sample.txt");
+        assert!(app.current_doc().unwrap().lines.len() > 3);
+        app.refresh().unwrap();
+        assert_eq!(app.snapshot.files.len(), 1);
+        app.poll_blame();
+        assert!(app.blame.is_none());
+        app.dispatch_action("toggle_view");
+        assert_eq!(app.view, View::Review);
+        app.dispatch_action("commit_info");
+        assert_eq!(app.mode, Mode::Normal);
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

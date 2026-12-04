@@ -41,6 +41,16 @@ diffnote
 
 diffnote detects staged, unstaged, and untracked files. `s` opens a picker asking where to send your comments — pick the active agent, a new tab, the inbox, or the clipboard. `q` quits.
 
+A patch from anywhere works too, with no repository needed:
+
+```sh
+git diff | diffnote -
+git show HEAD~2 | diffnote -
+diffnote - < /tmp/pull.patch
+```
+
+Pager mode opens one diff, read-only. Comments, blame, search, and the commit popup still work; `Tab`, staging, and git commands are refused. `q` quits.
+
 ## Keys
 
 Run `?` inside diffnote for the full list. Defaults:
@@ -51,11 +61,17 @@ Run `?` inside diffnote for the full list. Defaults:
 | Review | `c` comment, `m` edit note, `1` focus notes, `R` resend, `s` send, `S` target |
 | Git | `g` opens the git command menu, `ga` stage, `gA` stage all, `gu` unstage, `gU` unstage all, `gh` stage hunk, `gd` discard changes to a file (confirmed), `gc` commit, `gr` refresh, `gs` update branch, `gb` new branch, `gB` choose base, `gn` rename, `gl` pull, `gp` push, `gP` force-with-lease push, `gz` stash push (asks for a title), `gZ` stash pop (pick from a list) |
 | Conflicts | `go` keep ours, `gt` keep theirs, `ga` mark resolved, `g]`/`g[` next/prev marker, `gk` continue merge or rebase, `gx` abort it (confirmed) |
-| View | `v` split, `b` comments, `L` commit log, `J`/`K` scroll log diff |
+| View | `v` split, `b` comments, `L` commit log, `J`/`K` scroll log diff, `B` inline blame, `K` commit of the cursor line |
 | Tools | `t` new agent tab, `e` editor tab, `E` editor float, `?` help |
 | Select | `V` select lines, then `A` stage selection or `c` range comment |
 
 Multiline input: `C-j` or `Shift+Enter` for a newline, `Enter` to commit, `C-u` to clear. Pasting multiline text works too.
+
+## Blame and commit info
+
+The cursor line carries its blame on the right: short hash, author, and how old the commit is. It runs one `git blame -L` per line you visit and caches the answer, so moving around stays cheap. `B` turns it off, `K` opens the full commit message and diffstat for that line.
+
+Lines you have not committed yet have no blame and no commit popup. Untracked files are the same.
 
 ## Conflicts
 

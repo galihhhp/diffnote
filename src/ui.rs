@@ -41,6 +41,7 @@ fn mode_accent(mode: &Mode) -> Color {
         Mode::History => Color::LightYellow,
         Mode::DiffSearch => Color::LightCyan,
         Mode::CommentPanel => Color::LightMagenta,
+        Mode::PullPanel => Color::LightCyan,
         Mode::CommandOutput => Color::LightGreen,
         Mode::BranchInput => Color::LightCyan,
         Mode::BasePicker => Color::LightBlue,
@@ -192,6 +193,21 @@ fn text_spans(
     vec![Span::styled(text.to_string(), style)]
 }
 
+fn blame_span(app: &App) -> Option<Span<'static>> {
+    let blame = app.blame.as_ref()?;
+    let mut text = format!("   {} {}", blame.short, blame.author);
+    if !blame.age.is_empty() {
+        text.push_str(" · ");
+        text.push_str(&blame.age);
+    }
+    Some(Span::styled(
+        text,
+        Style::default()
+            .fg(Color::DarkGray)
+            .add_modifier(Modifier::ITALIC),
+    ))
+}
+
 fn split_cell_line(
     app: &App,
     key: &str,
@@ -199,6 +215,7 @@ fn split_cell_line(
     cell: Option<&SplitCell>,
     highlight: bool,
     mark_count: usize,
+    show_blame: bool,
 ) -> Line<'static> {
     let Some(cell) = cell else {
         return Line::from(Span::styled("~", Style::default().fg(Color::DarkGray)));
@@ -276,6 +293,9 @@ fn split_cell_line(
         Span::styled(prefix.to_string(), prefix_span_style),
     ];
     spans.extend(text_spans(app, key, doc_index, &cell.text, style, cell.kind));
+    if show_blame && let Some(span) = blame_span(app) {
+        spans.push(span);
+    }
     Line::from(spans)
 }
 
@@ -294,8 +314,24 @@ fn split_panes(app: &App, doc: &DiffDoc, rows: &[SplitRow], key: &str) -> (Vec<L
             .comments
             .for_line(&doc.path, number)
             .len();
-        left.push(split_cell_line(app, key, row.doc_index, row.left.as_ref(), highlight, mark_count));
-        right.push(split_cell_line(app, key, row.doc_index, row.right.as_ref(), highlight, mark_count));
+        left.push(split_cell_line(
+            app,
+            key,
+            row.doc_index,
+            row.left.as_ref(),
+            highlight,
+            mark_count,
+            false,
+        ));
+        right.push(split_cell_line(
+            app,
+            key,
+            row.doc_index,
+            row.right.as_ref(),
+            highlight,
+            mark_count,
+            highlight,
+        ));
     }
     (left, right)
 }
@@ -383,6 +419,9 @@ fn diff_lines(app: &App, doc: &DiffDoc, key: &str) -> Vec<Line<'static>> {
                 Span::styled(prefix.to_string(), prefix_span_style),
             ];
             spans.extend(text_spans(app, key, index, &line.text, style, line.kind));
+            if index == app.cursor && let Some(span) = blame_span(app) {
+                spans.push(span);
+            }
             Line::from(spans)
         })
         .collect()
@@ -651,6 +690,82 @@ fn draw_comments(frame: &mut Frame, app: &App, area: Rect) {
     frame.render_widget(paragraph, area);
 }
 
+fn draw_pulls(frame: &mut Frame, app: &App, area: Rect) {
+    let focused = app.mode == Mode::PullPanel;
+    let lines: Vec<Line<'static>> = if let Some(error) = &app.pulls_error {
+        vec![Line::from(Span::styled(
+            error.clone(),
+            Style::default().fg(Color::Red),
+        ))]
+    } else if app.pulls.is_empty() {
+        let label = if app.pulls_fetcher.loading() {
+            "fetching"
+        } else {
+            "no open prs"
+        };
+        vec![Line::from(Span::styled(
+            label,
+            Style::default().fg(Color::DarkGray),
+        ))]
+    } else {
+        app.pulls
+            .iter()
+            .enumerate()
+            .map(|(index, pull)| {
+                let selected = focused && index == app.pull_pick;
+                let marker = if selected { "▸" } else { " " };
+                let style = if selected {
+                    Style::default()
+                        .fg(Color::White)
+                        .add_modifier(Modifier::BOLD | Modifier::UNDERLINED)
+                } else {
+                    Style::default().fg(Color::Gray)
+                };
+                let mut spans = vec![
+                    Span::styled(
+                        marker,
+                        if selected {
+                            Style::default().fg(Color::LightCyan)
+                        } else {
+                            Style::default().fg(Color::DarkGray)
+                        },
+                    ),
+                    Span::raw(" "),
+                    Span::styled(
+                        format!("#{} ", pull.number),
+                        Style::default().fg(Color::Cyan),
+                    ),
+                    Span::styled(
+                        format!("{} ", pull.repo),
+                        Style::default().fg(Color::DarkGray),
+                    ),
+                ];
+                if pull.draft {
+                    spans.push(Span::styled("draft ", Style::default().fg(Color::Yellow)));
+                }
+                spans.push(Span::styled(pull.title.clone(), style));
+                Line::from(spans)
+            })
+            .collect()
+    };
+    let title = if app.pulls_fetcher.loading() {
+        format!("PRs ({})  ·  refreshing", app.pulls.len())
+    } else {
+        format!("PRs ({})", app.pulls.len())
+    };
+    let paragraph = Paragraph::new(lines).block(
+        Block::default()
+            .borders(Borders::ALL)
+            .border_style(Style::default().fg(if focused {
+                Color::LightCyan
+            } else {
+                Color::DarkGray
+            }))
+            .title(title),
+    );
+    frame.render_widget(paragraph, area);
+}
+
 fn group_spans<'a>(
     label: &str,
     color: Color,
@@ -698,11 +813,16 @@ fn draw_footer(frame: &mut Frame, app: &App, area: Rect) {
         (c.key("stage_selection"), "stage"),
         (c.key("edit_comment"), "edit"),
         (c.key("focus_comments"), "notes"),
+        (c.key("focus_pulls"), "prs"),
         (c.key("resend_comments"), "resend"),
     ];
     let git_ops = vec![
         ("g", "git menu"),
         (c.key("refresh"), "refresh"),
+    ];
+    let line_info = vec![
+        (c.key("blame"), "blame"),
+        (c.key("commit_info"), "commit"),
     ];
     let agent = vec![
         (c.key("send"), "send"),
@@ -725,6 +845,8 @@ fn draw_footer(frame: &mut Frame, app: &App, area: Rect) {
     row1.push(Span::styled("  │  ", Style::default().fg(Color::DarkGray)));
     row1.extend(group_spans("VIEW", Color::Magenta, &view));
     let mut row2 = group_spans("GIT", Color::Green, &git_ops);
+    row2.push(Span::styled("  │  ", Style::default().fg(Color::DarkGray)));
+    row2.extend(group_spans("LINE", Color::LightGreen, &line_info));
     row2.push(Span::styled("  │  ", Style::default().fg(Color::DarkGray)));
     row2.extend(group_spans("AGENT", Color::LightBlue, &agent));
     let detail = Line::from(vec![
@@ -866,7 +988,7 @@ fn draw_overlay(frame: &mut Frame, app: &App) {
             vec![("Enter", "stash"), ("Esc", "cancel")],
         ),
         Mode::Visual => return,
-        Mode::CommentPanel => return,
+        Mode::CommentPanel | Mode::PullPanel => return,
         Mode::Normal => return,
         };
     let height = if app.mode == Mode::CommentInput || app.mode == Mode::CommitInput {
@@ -1412,7 +1534,7 @@ fn draw_overlay(frame: &mut Frame, app: &App) {
             )));
             lines.push(Line::from(""));
         }
-        Mode::CommentPanel => return,
+        Mode::CommentPanel | Mode::PullPanel => return,
         Mode::Normal => return,
     }
     lines.push(footer_hint(&keys, accent));
@@ -1513,10 +1635,15 @@ pub fn draw(frame: &mut Frame, app: &App) {
             .split(chunks[1]);
         let columns = Layout::default()
             .direction(Direction::Horizontal)
-            .constraints([Constraint::Percentage(70), Constraint::Percentage(30)])
+            .constraints([
+                Constraint::Percentage(42),
+                Constraint::Percentage(32),
+                Constraint::Percentage(26),
+            ])
             .split(rows[1]);
         draw_comments(frame, app, columns[0]);
-        draw_stashes(frame, app, columns[1]);
+        draw_pulls(frame, app, columns[1]);
+        draw_stashes(frame, app, columns[2]);
         rows[0]
     } else {
         chunks[1]
@@ -1536,7 +1663,10 @@ pub fn draw(frame: &mut Frame, app: &App) {
         View::Review => draw_diff(frame, app, body),
     }
     draw_footer(frame, app, chunks[2]);
-    if app.mode != Mode::Normal && app.mode != Mode::CommentPanel {
+    if app.mode != Mode::Normal
+        && app.mode != Mode::CommentPanel
+        && app.mode != Mode::PullPanel
+    {
         draw_overlay(frame, app);
     }
 }
@@ -1559,5 +1689,78 @@ fn git_group(action: &str) -> usize {
         | "abort_op" => 3,
         "stash_push" | "stash_pop" => 4,
         _ => 5,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::doc_key;
+    use crate::diff::split_rows;
+    use crate::git::Blame;
+
+    fn pager_app() -> App {
+        let raw = "diff --git a/x.rs b/x.rs\n--- a/x.rs\n+++ b/x.rs\n@@ -1,2 +1,2 @@\n one\n-two\n+three\n";
+        App::new_pager(std::env::temp_dir().as_path(), raw.to_string()).unwrap()
+    }
+
+    fn blame() -> Blame {
+        Blame {
+            sha: "abcdef1234".to_string(),
+            short: "abcdef1".to_string(),
+            author: "ada".to_string(),
+            age: "3d".to_string(),
+        }
+    }
+
+    #[test]
+    fn cursor_line_shows_inline_blame_only_when_visible() {
+        let mut app = pager_app();
+        let doc = app.current_doc().unwrap().clone();
+        let key = doc_key(&app.snapshot.files[0]);
+        let cursor = doc
+            .lines
+            .iter()
+            .position(|line| line.kind == LineKind::Context)
+            .unwrap();
+        app.cursor = cursor;
+        app.blame = Some(blame());
+        let rows = split_rows(&doc);
+        let (_, right) = split_panes(&app, &doc, &rows, &key);
+        let pane_row = rows
+            .iter()
+            .position(|row| row.doc_index == cursor)
+            .unwrap();
+        assert!(
+            right[pane_row]
+                .spans
+                .iter()
+                .any(|span| span.content.contains("abcdef1 ada"))
+        );
+        let lines = diff_lines(&app, &doc, &key);
+        let text: Vec<String> = lines[cursor]
+            .spans
+            .iter()
+            .map(|span| span.content.to_string())
+            .collect();
+        assert!(text.iter().any(|chunk| chunk.contains("abcdef1 ada")));
+        assert!(text.iter().any(|chunk| chunk.contains("3d")));
+        app.cursor = cursor + 1;
+        let other = diff_lines(&app, &doc, &key);
+        assert!(
+            !other[cursor]
+                .spans
+                .iter()
+                .any(|span| span.content.contains("abcdef1"))
+        );
+        app.cursor = cursor;
+        app.blame = None;
+        let hidden = diff_lines(&app, &doc, &key);
+        assert!(
+            !hidden[cursor]
+                .spans
+                .iter()
+                .any(|span| span.content.contains("abcdef1"))
+        );
     }
 }

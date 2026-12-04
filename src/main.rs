@@ -4,6 +4,7 @@ mod config;
 mod diff;
 mod git;
 mod highlight;
+mod pulls;
 mod scripts;
 mod transport;
 mod ui;
@@ -25,15 +26,28 @@ fn main() -> Result<()> {
     let mut session: Option<String> = None;
     let mut block: Option<String> = None;
     let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut pager = false;
     let mut index = 0;
-    while index + 1 < args.len() {
+    while index < args.len() {
         match args[index].as_str() {
-            "--repo" => repo = PathBuf::from(&args[index + 1]),
-            "--session" => session = Some(args[index + 1].clone()),
-            "--block" => block = Some(args[index + 1].clone()),
-            _ => {}
+            "--repo" if index + 1 < args.len() => {
+                repo = PathBuf::from(&args[index + 1]);
+                index += 2;
+            }
+            "--session" if index + 1 < args.len() => {
+                session = Some(args[index + 1].clone());
+                index += 2;
+            }
+            "--block" if index + 1 < args.len() => {
+                block = Some(args[index + 1].clone());
+                index += 2;
+            }
+            "-" | "--stdin" => {
+                pager = true;
+                index += 1;
+            }
+            _ => index += 1,
         }
-        index += 2;
     }
     let mut terminal = ratatui::init();
     execute!(std::io::stdout(), EnableBracketedPaste)?;
@@ -41,7 +55,7 @@ fn main() -> Result<()> {
         std::io::stdout(),
         PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES)
     );
-    let result = run(&mut terminal, &repo, session, block);
+    let result = run(&mut terminal, &repo, session, block, pager);
     let _ = execute!(std::io::stdout(), PopKeyboardEnhancementFlags);
     let _ = execute!(std::io::stdout(), DisableBracketedPaste);
     ratatui::restore();
@@ -53,11 +67,21 @@ fn run(
     repo: &Path,
     session: Option<String>,
     block: Option<String>,
+    pager: bool,
 ) -> Result<()> {
-    let mut app = app::App::new(repo, session, block)?;
+    let mut app = if pager {
+        let mut raw = String::new();
+        std::io::Read::read_to_string(&mut std::io::stdin(), &mut raw)?;
+        let root = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+        app::App::new_pager(&root, raw)?
+    } else {
+        app::App::new(repo, session, block)?
+    };
     while !app.should_quit {
         app.poll_editor();
         app.poll_tree();
+        app.poll_pulls();
+        app.poll_blame();
         terminal.draw(|frame| ui::draw(frame, &app))?;
         if app.mode == app::Mode::Loading {
             app.execute_pending();
