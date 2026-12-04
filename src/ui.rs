@@ -1,4 +1,4 @@
-use crate::app::{App, Mode, View};
+use crate::app::{App, Mode, Scope, View};
 use crate::diff::{DiffDoc, LineKind, SplitCell, SplitRow};
 use crate::git::Section;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
@@ -485,16 +485,19 @@ fn draw_files(frame: &mut Frame, app: &App, area: Rect) {
     let mut unstaged = 0usize;
     let mut untracked = 0usize;
     let mut conflicts = 0usize;
+    let mut vs_base = 0usize;
     for entry in &app.snapshot.files {
         match entry.section {
             Section::Staged => staged += 1,
             Section::Unstaged => unstaged += 1,
             Section::Unmerged => conflicts += 1,
             Section::Untracked => untracked += 1,
-            Section::Review => {}
+            Section::Review => vs_base += 1,
         }
     }
-    let title = if conflicts > 0 {
+    let title = if vs_base > 0 {
+        format!("Files  {} vs base", vs_base)
+    } else if conflicts > 0 {
         format!("Files  +{} ~{} ?{} !{}", staged, unstaged, untracked, conflicts)
     } else {
         format!("Files  +{} ~{} ?{}", staged, unstaged, untracked)
@@ -1613,6 +1616,15 @@ pub fn draw(frame: &mut Frame, app: &App) {
         format!("base {}", app.config.base_branch),
         Style::default().fg(Color::Gray),
     ));
+    if app.scope != Scope::All {
+        header_spans.push(sep());
+        header_spans.push(Span::styled(
+            format!("scope {}", app.scope.label()),
+            Style::default()
+                .fg(Color::LightGreen)
+                .add_modifier(Modifier::BOLD),
+        ));
+    }
     header_spans.push(sep());
     let paired = match &app.target {
         Some(target) => format!("→ {}", target.short_label()),

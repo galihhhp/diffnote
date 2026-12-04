@@ -64,8 +64,24 @@ Run `?` inside diffnote for the full list. Defaults:
 | View | `v` split, `b` comments, `L` commit log, `J`/`K` scroll log diff, `B` inline blame, `K` commit of the cursor line |
 | Tools | `t` new agent tab, `e` editor tab, `E` editor float, `?` help |
 | Select | `V` select lines, then `A` stage selection or `c` range comment |
+| Scope | `g0` everything, `g1` branch vs base, `g2` staged only, `g3` unstaged only |
 
 Multiline input: `C-j` or `Shift+Enter` for a newline, `Enter` to commit, `C-u` to clear. Pasting multiline text works too.
+
+## Review scopes
+
+Three lenses on the same repo, plus the default that shows everything:
+
+| Key | Shows | Underneath |
+| --- | --- | --- |
+| `g0` | everything, as before | staged + unstaged + untracked |
+| `g1` | the whole branch against the fork point | `git diff $(git merge-base <base> HEAD)` |
+| `g2` | only what the next commit will contain | `git diff --cached` |
+| `g3` | only work done since you last staged | `git diff` |
+
+`g1` diffs the **merge base** — the commit where your branch left the base — against the working tree, so it includes commits, staged, and unstaged in one list, tagged `Review`. Work that landed on the base branch after you forked is ignored, the same way a pull request shows it. It does not list untracked files, because `git diff` cannot see them. The header shows `scope <name>` whenever you are not on `g0`.
+
+Staging while in `g2` or `g3` still works, but the file then moves out of that lens on the next refresh. That is git, not a bug.
 
 ## Blame and commit info
 

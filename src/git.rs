@@ -203,11 +203,57 @@ pub fn snapshot(repo: &Path) -> Result<Snapshot> {
     files.sort_by(|a, b| {
         (a.section as usize, a.path.as_str()).cmp(&(b.section as usize, b.path.as_str()))
     });
-    let head = run(repo, &["rev-parse", "--short", "HEAD"])
+    Ok(Snapshot {
+        files,
+        head: head_short(repo),
+    })
+}
+
+pub fn merge_base(repo: &Path, base: &str) -> Result<String> {
+    let sha = run(repo, &["merge-base", base, "HEAD"])?;
+    let sha = sha.trim().to_string();
+    if sha.is_empty() {
+        return Err(anyhow!("no merge base with {}", base));
+    }
+    Ok(sha)
+}
+
+fn head_short(repo: &Path) -> String {
+    run(repo, &["rev-parse", "--short", "HEAD"])
         .unwrap_or_else(|_| "no-head".to_string())
         .trim()
-        .to_string();
-    Ok(Snapshot { files, head })
+        .to_string()
+}
+
+pub fn snapshot_branch(repo: &Path, base: &str) -> Result<Snapshot> {
+    let raw = run(
+        repo,
+        &["diff", "--name-status", "--no-ext-diff", base.as_ref()],
+    )?;
+    let mut files = Vec::new();
+    for line in raw.lines() {
+        let mut parts = line.split('\t');
+        let Some(code) = parts.next() else {
+            continue;
+        };
+        let mut path = String::new();
+        for part in parts {
+            path = part.trim_matches('"').to_string();
+        }
+        if path.is_empty() {
+            continue;
+        }
+        files.push(FileEntry {
+            path,
+            section: Section::Review,
+            status: code.chars().next().unwrap_or('M').to_string(),
+        });
+    }
+    files.sort_by(|a, b| a.path.cmp(&b.path));
+    Ok(Snapshot {
+        files,
+        head: head_short(repo),
+    })
 }
 
 pub fn content_hash(repo: &Path, path: &str, section: Section) -> String {
@@ -753,7 +799,13 @@ pub fn commit_summary(repo: &Path, sha: &str) -> Result<String> {
     )
 }
 
-pub fn diff_text(repo: &Path, path: &str, section: Section, context: usize) -> Result<String> {
+pub fn diff_text(
+    repo: &Path,
+    path: &str,
+    section: Section,
+    context: usize,
+    base: &str,
+) -> Result<String> {
     if section == Section::Untracked {
         let content = std::fs::read_to_string(repo.join(path)).unwrap_or_default();
         let count = content.lines().count().max(1);
@@ -788,8 +840,10 @@ pub fn diff_text(repo: &Path, path: &str, section: Section, context: usize) -> R
         return Ok(patch);
     }
     let mut args: Vec<String> = vec!["diff".to_string()];
-    if section == Section::Staged {
-        args.push("--cached".to_string());
+    match section {
+        Section::Staged => args.push("--cached".to_string()),
+        Section::Review => args.push(base.to_string()),
+        _ => {}
     }
     args.push("--no-ext-diff".to_string());
     args.push(format!("--unified={}", context));
@@ -838,7 +892,7 @@ mod tests {
     use super::{
         abort_op, augment_path, checkout_side, conflict_count, continue_op, current_op,
         blame_line, commit_summary, diff_text, discard_file, run, run_shell, snapshot,
-        stage_patch, strip_ansi, worktree_line, age_label, Op, Section,
+        merge_base, snapshot_branch, stage_patch, strip_ansi, worktree_line, age_label, Op, Section,
     };
     use std::path::Path;
     use std::process::Command;
@@ -863,6 +917,60 @@ mod tests {
         assert_ne!(restored, "rewritten\n");
         assert!(!repo.join("fresh.txt").exists());
         assert!(snapshot(&repo).unwrap().files.is_empty());
+        let _ = std::fs::remove_dir_all(&repo);
+    }
+
+    #[test]
+    fn branch_scope_lists_and_diffs_against_the_base() {
+        let repo = scratch("branch-scope");
+        run(&repo, &["reset", "-q", "--hard"]).unwrap();
+        let base = run(&repo, &["rev-parse", "--abbrev-ref", "HEAD"])
+            .unwrap()
+            .trim()
+            .to_string();
+        run(&repo, &["checkout", "-q", "-b", "feature"]).unwrap();
+        std::fs::write(repo.join("b.txt"), "second\n").unwrap();
+        run(&repo, &["add", "."]).unwrap();
+        run(&repo, &["commit", "-qm", "feature work"]).unwrap();
+        std::fs::write(repo.join("a.txt"), "changed\n").unwrap();
+        let snapshot = snapshot_branch(&repo, &base).unwrap();
+        let paths: Vec<&str> = snapshot.files.iter().map(|entry| entry.path.as_str()).collect();
+        assert!(paths.contains(&"b.txt"));
+        assert!(paths.contains(&"a.txt"));
+        assert!(snapshot.files.iter().all(|entry| entry.section == Section::Review));
+        let patch = diff_text(&repo, "b.txt", Section::Review, 3, &base).unwrap();
+        assert!(patch.contains("+second"));
+        let _ = std::fs::remove_dir_all(&repo);
+    }
+
+    #[test]
+    fn merge_base_ignores_work_that_landed_on_the_base_after_the_fork() {
+        let repo = scratch("merge-base");
+        run(&repo, &["reset", "-q", "--hard"]).unwrap();
+        let base = run(&repo, &["rev-parse", "--abbrev-ref", "HEAD"])
+            .unwrap()
+            .trim()
+            .to_string();
+        let fork = run(&repo, &["rev-parse", "HEAD"]).unwrap().trim().to_string();
+        run(&repo, &["checkout", "-q", "-b", "feature"]).unwrap();
+        std::fs::write(repo.join("b.txt"), "mine\n").unwrap();
+        run(&repo, &["add", "."]).unwrap();
+        run(&repo, &["commit", "-qm", "mine"]).unwrap();
+        run(&repo, &["checkout", "-q", &base]).unwrap();
+        std::fs::write(repo.join("c.txt"), "theirs\n").unwrap();
+        run(&repo, &["add", "."]).unwrap();
+        run(&repo, &["commit", "-qm", "theirs"]).unwrap();
+        run(&repo, &["checkout", "-q", "feature"]).unwrap();
+
+        let merge = merge_base(&repo, &base).unwrap();
+        assert_eq!(merge, fork);
+        let vs_merge = snapshot_branch(&repo, &merge).unwrap();
+        let mine: Vec<&str> = vs_merge.files.iter().map(|entry| entry.path.as_str()).collect();
+        assert!(mine.contains(&"b.txt"));
+        assert!(!mine.contains(&"c.txt"));
+        let vs_tip = snapshot_branch(&repo, &base).unwrap();
+        let theirs: Vec<&str> = vs_tip.files.iter().map(|entry| entry.path.as_str()).collect();
+        assert!(theirs.contains(&"c.txt"));
         let _ = std::fs::remove_dir_all(&repo);
     }
 
@@ -1090,7 +1198,7 @@ mod tests {
     #[test]
     fn conflict_diff_shows_working_tree_with_markers() {
         let repo = scratch_conflict("diff");
-        let raw = diff_text(&repo, "f.txt", Section::Unmerged, 3).unwrap();
+        let raw = diff_text(&repo, "f.txt", Section::Unmerged, 3, "main").unwrap();
         assert!(raw.contains("\n <<<<<<< HEAD"), "{}", raw);
         assert!(raw.contains("\n MAIN"), "{}", raw);
         let mut doc = crate::diff::parse(&raw, "f.txt");

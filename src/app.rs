@@ -16,6 +16,25 @@ pub enum View {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Scope {
+    All,
+    Branch,
+    Staged,
+    Worktree,
+}
+
+impl Scope {
+    pub fn label(self) -> &'static str {
+        match self {
+            Scope::All => "all",
+            Scope::Branch => "branch vs base",
+            Scope::Staged => "staged",
+            Scope::Worktree => "unstaged",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Mode {
     Normal,
     PendingG,
@@ -69,6 +88,7 @@ pub struct App {
     pub docs: HashMap<String, DiffDoc>,
     pub hashes: HashMap<String, String>,
     pub view: View,
+    pub scope: Scope,
     pub mode: Mode,
     pub selected: usize,
     pub cursor: usize,
@@ -131,6 +151,16 @@ pub fn doc_key(entry: &FileEntry) -> String {
     format!("{}:{}", entry.path, entry.section.tag())
 }
 
+fn scoped(snapshot: Snapshot, sections: &[Section]) -> Snapshot {
+    Snapshot {
+        files: snapshot
+            .files
+            .into_iter()
+            .filter(|entry| sections.contains(&entry.section))
+            .collect(),
+        head: snapshot.head,
+    }
+}
 fn key_to_string(key: KeyEvent) -> String {
     match key.code {
         KeyCode::Char(character) => {
@@ -175,6 +205,7 @@ impl App {
             docs: HashMap::new(),
             hashes: HashMap::new(),
             view: View::Git,
+            scope: Scope::All,
             mode: Mode::Normal,
             selected: 0,
             cursor: 0,
@@ -318,7 +349,17 @@ impl App {
             return Ok(());
         }
         self.outside_repo = false;
-        self.snapshot = git::snapshot(&self.repo)?;
+        let base_rev = git::merge_base(&self.repo, &self.config.base_branch)
+            .unwrap_or_else(|_| self.config.base_branch.clone());
+        self.snapshot = match self.scope {
+            Scope::All => git::snapshot(&self.repo)?,
+            Scope::Branch => git::snapshot_branch(&self.repo, &base_rev)?,
+            Scope::Staged => scoped(git::snapshot(&self.repo)?, &[Section::Staged]),
+            Scope::Worktree => scoped(
+                git::snapshot(&self.repo)?,
+                &[Section::Unstaged, Section::Untracked, Section::Unmerged],
+            ),
+        };
         self.docs.clear();
         self.hashes.clear();
         self.blame_cache.clear();
@@ -328,8 +369,14 @@ impl App {
         for entry in &entries {
             let key = doc_key(entry);
             let context = if self.whole_file { 100_000 } else { 3 };
-            let raw = git::diff_text(&self.repo, &entry.path, entry.section, context)
-                .unwrap_or_default();
+            let raw = git::diff_text(
+                &self.repo,
+                &entry.path,
+                entry.section,
+                context,
+                &base_rev,
+            )
+            .unwrap_or_default();
             let mut doc = crate::diff::parse(&raw, &entry.path);
             if entry.section == Section::Unmerged {
                 crate::diff::mark_conflicts(&mut doc);
@@ -609,6 +656,10 @@ impl App {
                 self.status = format!("inline blame: {}", state);
             }
             "commit_info" => self.open_commit_info(),
+            "scope_all" => self.set_scope(Scope::All),
+            "scope_branch" => self.set_scope(Scope::Branch),
+            "scope_staged" => self.set_scope(Scope::Staged),
+            "scope_worktree" => self.set_scope(Scope::Worktree),
             "next_hunk" => self.jump_hunk(1),
             "prev_hunk" => self.jump_hunk(-1),
             "next_file" => self.move_file(1),
@@ -1279,6 +1330,24 @@ impl App {
         computed
     }
 
+    fn set_scope(&mut self, scope: Scope) {
+        if self.pager {
+            self.status = "pager mode: one scope only".to_string();
+            return;
+        }
+        if self.scope == scope {
+            self.status = format!("scope: {}", scope.label());
+            return;
+        }
+        self.scope = scope;
+        self.selected = 0;
+        self.cursor = 0;
+        self.h_scroll = 0;
+        match self.refresh() {
+            Ok(()) => self.status = format!("scope: {}", scope.label()),
+            Err(error) => self.status = error.to_string(),
+        }
+    }
     fn open_commit_info(&mut self) {
         let Some((path, number)) = self.cursor_line() else {
             self.status = "no line under the cursor".to_string();
@@ -2234,6 +2303,78 @@ mod tests {
         app.cursor = context;
         app.poll_blame();
         assert!(app.blame.is_none());
+        let _ = std::fs::remove_dir_all(&repo);
+    }
+
+    #[test]
+    fn scopes_narrow_the_file_list() {
+        let repo = scratch("scope");
+        let base = String::from_utf8(
+            Command::new("git")
+                .args(["rev-parse", "--abbrev-ref", "HEAD"])
+                .current_dir(&repo)
+                .output()
+                .unwrap()
+                .stdout,
+        )
+        .unwrap()
+        .trim()
+        .to_string();
+        std::fs::write(repo.join("a.txt"), "l1\nl2\nCHANGED\nl4\nl5\nl6\n").unwrap();
+        Command::new("git")
+            .args(["add", "a.txt"])
+            .current_dir(&repo)
+            .status()
+            .unwrap();
+        let mut app = App::new(&repo, None, None).unwrap();
+        app.config.base_branch = base;
+        app.set_scope(Scope::Staged);
+        assert_eq!(app.snapshot.files.len(), 1);
+        assert_eq!(app.snapshot.files[0].section, Section::Staged);
+        app.set_scope(Scope::Worktree);
+        assert!(app.snapshot.files.is_empty());
+        app.set_scope(Scope::Branch);
+        assert_eq!(app.snapshot.files.len(), 1);
+        assert_eq!(app.snapshot.files[0].section, Section::Review);
+        assert!(app.current_doc().is_some());
+        app.set_scope(Scope::All);
+        assert_eq!(app.snapshot.files.len(), 1);
+        assert_eq!(app.snapshot.files[0].section, Section::Staged);
+        let _ = std::fs::remove_dir_all(&repo);
+    }
+
+    #[test]
+    fn branch_scope_ignores_work_that_landed_on_the_base_after_the_fork() {
+        let repo = scratch("scope-merge-base");
+        let git = |args: &[&str]| Command::new("git").args(args).current_dir(&repo).status().unwrap();
+        git(&["reset", "-q", "--hard"]);
+        git(&["checkout", "-q", "-b", "feature"]);
+        std::fs::write(repo.join("b.txt"), "mine\n").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-qm", "mine"]);
+        git(&["checkout", "-q", "main"]);
+        std::fs::write(repo.join("c.txt"), "theirs\n").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-qm", "theirs"]);
+        git(&["checkout", "-q", "feature"]);
+        std::fs::write(repo.join("a.txt"), "dirty\n").unwrap();
+
+        let mut app = App::new(&repo, None, None).unwrap();
+        app.config.base_branch = "main".to_string();
+        app.set_scope(Scope::Branch);
+        let paths: Vec<&str> = app
+            .snapshot
+            .files
+            .iter()
+            .map(|entry| entry.path.as_str())
+            .collect();
+        assert!(paths.contains(&"a.txt"));
+        assert!(paths.contains(&"b.txt"));
+        assert!(!paths.contains(&"c.txt"));
+        assert!(app.snapshot.files.iter().all(|entry| entry.section == Section::Review));
+        assert!(app.current_doc().is_some());
+        app.set_scope(Scope::All);
+        assert!(app.snapshot.files.iter().all(|entry| entry.path != "c.txt"));
         let _ = std::fs::remove_dir_all(&repo);
     }
 
