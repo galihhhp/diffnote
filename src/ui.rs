@@ -1095,29 +1095,44 @@ fn draw_overlay(frame: &mut Frame, app: &App) {
         }
         Mode::Confirm => {
             let (head, sub) = match app.confirm_action.as_deref() {
-                Some("stage_all") => ("Stage every changed file?", "This adds all files to the index."),
-                Some("unstage_all") => ("Unstage every staged file?", "Your working files are not changed."),
-                Some("pull") => ("Pull into this branch?", "Runs git pull against the configured upstream."),
-                Some("push") => ("Push this branch to origin?", "Runs git push -u origin HEAD."),
+                Some("stage_all") => (
+                    "Stage every changed file?".to_string(),
+                    "This adds all files to the index.".to_string(),
+                ),
+                Some("unstage_all") => (
+                    "Unstage every staged file?".to_string(),
+                    "Your working files are not changed.".to_string(),
+                ),
+                Some("pull") => (
+                    "Pull into this branch?".to_string(),
+                    "Runs git pull against the configured upstream.".to_string(),
+                ),
+                Some("push") => (
+                    "Push this branch to origin?".to_string(),
+                    format!("Runs git push -u origin {}.", app.branch_state.current),
+                ),
                 Some("force_push") => (
-                    "Force-with-lease push to origin?",
-                    "Runs git push -u origin HEAD --force-with-lease. Rewrites remote history.",
+                    "Force-with-lease push to origin?".to_string(),
+                    format!(
+                        "Runs git push -u origin {} --force-with-lease. Rewrites remote history.",
+                        app.branch_state.current
+                    ),
                 ),
                 Some("abort_op") => (
-                    "Abort the operation?",
-                    "Drops the in-progress merge, rebase, cherry-pick, or revert and every conflict resolution you made.",
+                    "Abort the operation?".to_string(),
+                    "Drops the in-progress merge, rebase, cherry-pick, or revert and every conflict resolution you made.".to_string(),
                 ),
                 Some(action) if action.starts_with("rename:") => (
-                    "Rename the current branch?",
-                    "Only the local branch name changes.",
+                    "Rename the current branch?".to_string(),
+                    "Only the local branch name changes.".to_string(),
                 ),
                 Some(action) if action.starts_with("discard:") => (
-                    "Throw away every change in this file?",
-                    "Runs git restore, or git clean for an untracked file. The changes cannot be recovered.",
+                    "Throw away every change in this file?".to_string(),
+                    "Runs git restore, or git clean for an untracked file. The changes cannot be recovered.".to_string(),
                 ),
                 _ => (
-                    "The tree changed since the last render.",
-                    "Refresh with r, or commit anyway.",
+                    "The tree changed since the last render.".to_string(),
+                    "Refresh with r, or commit anyway.".to_string(),
                 ),
             };
             let head_color = if app.confirm_action.as_deref() == Some("force_push")

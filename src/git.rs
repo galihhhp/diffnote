@@ -510,7 +510,8 @@ pub fn pull_branch(repo: &Path) -> Result<String> {
 }
 
 pub fn push_branch(repo: &Path, force_with_lease: bool) -> Result<String> {
-    let mut args = vec!["push", "-u", "origin", "HEAD"];
+    let branch = current_branch(repo)?;
+    let mut args = vec!["push", "-u", "origin", branch.as_str()];
     if force_with_lease {
         args.push("--force-with-lease");
     }
@@ -524,6 +525,15 @@ pub fn push_branch(repo: &Path, force_with_lease: bool) -> Result<String> {
         return Err(anyhow!("{}", text.trim()));
     }
     Ok(text)
+}
+
+pub fn current_branch(repo: &Path) -> Result<String> {
+    let name = run(repo, &["symbolic-ref", "-q", "--short", "HEAD"])?;
+    let name = name.trim().to_string();
+    if name.is_empty() {
+        return Err(anyhow!("HEAD is detached, checkout a branch first"));
+    }
+    Ok(name)
 }
 
 pub fn is_detached(repo: &Path) -> bool {
@@ -892,7 +902,8 @@ mod tests {
     use super::{
         abort_op, augment_path, checkout_side, conflict_count, continue_op, current_op,
         blame_line, commit_summary, diff_text, discard_file, run, run_shell, snapshot,
-        merge_base, snapshot_branch, stage_patch, strip_ansi, worktree_line, age_label, Op, Section,
+        merge_base, push_branch, snapshot_branch, stage_patch, strip_ansi, worktree_line, age_label,
+        Op, Section,
     };
     use std::path::Path;
     use std::process::Command;
@@ -971,6 +982,40 @@ mod tests {
         let vs_tip = snapshot_branch(&repo, &base).unwrap();
         let theirs: Vec<&str> = vs_tip.files.iter().map(|entry| entry.path.as_str()).collect();
         assert!(theirs.contains(&"c.txt"));
+        let _ = std::fs::remove_dir_all(&repo);
+    }
+
+    #[test]
+    fn push_uses_the_branch_name_not_head() {
+        let repo = scratch("push");
+        let remote = repo.join("remote.git");
+        std::fs::create_dir_all(&remote).unwrap();
+        run(&remote, &["init", "-q", "--bare"]).unwrap();
+        run(
+            &repo,
+            &["remote", "add", "origin", remote.to_str().unwrap()],
+        )
+        .unwrap();
+        let branch = run(&repo, &["symbolic-ref", "--short", "HEAD"])
+            .unwrap()
+            .trim()
+            .to_string();
+        push_branch(&repo, false).unwrap();
+        let listed = run(
+            &remote,
+            &["for-each-ref", "--format=%(refname:short)", "refs/heads"],
+        )
+        .unwrap();
+        assert_eq!(listed.trim(), branch);
+        let _ = std::fs::remove_dir_all(&repo);
+    }
+
+    #[test]
+    fn push_refuses_a_detached_head() {
+        let repo = scratch("push-detached");
+        let sha = run(&repo, &["rev-parse", "HEAD"]).unwrap().trim().to_string();
+        run(&repo, &["checkout", "-q", &sha]).unwrap();
+        assert!(push_branch(&repo, false).is_err());
         let _ = std::fs::remove_dir_all(&repo);
     }
 
