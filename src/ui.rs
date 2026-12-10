@@ -763,9 +763,13 @@ fn draw_stashes(frame: &mut Frame, app: &App, area: Rect) {
 fn draw_comments(frame: &mut Frame, app: &App, area: Rect) {
     let t = app.theme();
     let focused = app.mode == Mode::CommentPanel;
-    let lines: Vec<Line<'static>> = app
+    let items: Vec<&crate::comments::Comment> = app
         .comments
         .items
+        .iter()
+        .filter(|comment| app.comment_filter.matches(comment))
+        .collect();
+    let lines: Vec<Line<'static>> = items
         .iter()
         .enumerate()
         .map(|(index, comment)| {
@@ -781,7 +785,14 @@ fn draw_comments(frame: &mut Frame, app: &App, area: Rect) {
                 "unsent"
             };
             let selected = focused && index == app.comment_pick;
-            let marker = if selected { "▸" } else { " " };
+            let picked = app.selected_comments.contains(&comment.id);
+            let marker = if selected {
+                "▸"
+            } else if picked {
+                "*"
+            } else {
+                " "
+            };
             let style = if selected {
                 Style::default()
                     .fg(t.text)
@@ -789,34 +800,44 @@ fn draw_comments(frame: &mut Frame, app: &App, area: Rect) {
             } else {
                 Style::default().fg(t.muted)
             };
-            Line::from(vec![
+            let mut spans = vec![
                 Span::styled(
                     marker,
                     if selected {
                         Style::default().fg(t.accent)
                     } else {
-                        Style::default().fg(t.dim)
+                        Style::default().fg(t.ok)
                     },
                 ),
                 Span::raw(" "),
-                Span::styled(
-                    format!(
-                        "[{}] {}:{}-{} {}",
-                        state,
-                        comment.path,
-                        comment.label(),
-                        comment.side.tag(),
-                        comment.text
-                    ),
-                    style,
+                Span::styled(format!("#{} ", comment.id), Style::default().fg(t.dim)),
+            ];
+            if comment.kind != crate::comments::Kind::Note {
+                spans.push(Span::styled(
+                    format!("{} ", comment.kind.tag()),
+                    Style::default().fg(t.warn).add_modifier(Modifier::BOLD),
+                ));
+            }
+            spans.push(Span::styled(
+                format!(
+                    "[{}] {}:{} {} {}",
+                    state,
+                    comment.path,
+                    comment.label(),
+                    comment.side.tag(),
+                    comment.text
                 ),
-            ])
+                style,
+            ));
+            Line::from(spans)
         })
         .collect();
     let title = format!(
-        "Comments  {} open · {} unsent{}",
+        "Comments  {} · {} open · {} unsent · {} picked{}",
+        app.comment_filter.label(),
         app.comments.unresolved().len(),
         app.comments.unsent().len(),
+        app.selected_comments.len(),
         if focused { "  ·  focused" } else { "" }
     );
     let paragraph = Paragraph::new(lines).block(
@@ -920,9 +941,16 @@ fn draw_footer(frame: &mut Frame, app: &App, area: Rect) {
         (c.key("quit"), "quit"),
     ];
     let width = area.width as usize;
+    let scope = vec![
+        (c.key("scope_all"), "all"),
+        (c.key("scope_branch"), "base"),
+        (c.key("scope_since_send"), "last send"),
+        (c.key("round_next"), "round"),
+    ];
     let row1 = footer_row(&[("NAV", nav), ("REVIEW", review)], width, &t);
     let row2 = footer_row(
         &[
+            ("SCOPE", scope),
             ("AGENT", agent),
             ("VIEW", view),
             ("GIT", git_ops),
@@ -958,7 +986,9 @@ fn draw_footer(frame: &mut Frame, app: &App, area: Rect) {
 
 fn draw_overlay(frame: &mut Frame, app: &App) {
     let t = app.theme();
-    let Some((title, width_pct, base_height, keys)) = crate::ui_overlay::frame(app) else {
+    let Some((title, width_pct, base_height, keys)) =
+        crate::ui_overlay::frame(app, frame.area().width)
+    else {
         return;
     };
     let accent = mode_accent(&app.mode, &t);
@@ -1094,15 +1124,20 @@ pub fn draw(frame: &mut Frame, app: &App) {
             Style::default().fg(t.muted),
         )],
     ));
-    if app.scope != Scope::All {
-        segments.push((
-            2,
-            vec![Span::styled(
-                format!("scope {}", app.scope.label()),
-                Style::default().fg(t.ok).add_modifier(Modifier::BOLD),
-            )],
-        ));
-    }
+    let scope_color = if app.scope == Scope::All {
+        t.muted
+    } else {
+        t.ok
+    };
+    segments.push((
+        2,
+        vec![Span::styled(
+            format!("scope {}", app.scope_label()),
+            Style::default()
+                .fg(scope_color)
+                .add_modifier(Modifier::BOLD),
+        )],
+    ));
     let (reviewed_done, reviewed_total) = app.reviewed_progress();
     if reviewed_done > 0 {
         segments.push((

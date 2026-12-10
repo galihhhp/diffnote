@@ -268,6 +268,8 @@ diff --git a/two.rs b/two.rs\n--- a/two.rs\n+++ b/two.rs\n@@ -1 +1 @@\n-a\n+b\n"
             sent_sha: None,
             resolution: None,
             code: Vec::new(),
+            kind: crate::comments::Kind::Note,
+            replies: Vec::new(),
         };
         assert_eq!(state(&comment), "sent");
         comment.addressed = true;

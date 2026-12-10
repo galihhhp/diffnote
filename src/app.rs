@@ -21,14 +21,53 @@ pub enum Scope {
     All,
     Branch,
     SinceSend,
+    Round,
 }
 
 impl Scope {
     pub fn label(self) -> &'static str {
         match self {
-            Scope::All => "all",
+            Scope::All => "all changes",
             Scope::Branch => "branch vs base",
-            Scope::SinceSend => "since send",
+            Scope::SinceSend => "since your last send",
+            Scope::Round => "round",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum CommentFilter {
+    All,
+    Open,
+    Sent,
+    Resolved,
+}
+
+impl CommentFilter {
+    pub fn label(self) -> &'static str {
+        match self {
+            CommentFilter::All => "all",
+            CommentFilter::Open => "open",
+            CommentFilter::Sent => "sent",
+            CommentFilter::Resolved => "resolved",
+        }
+    }
+
+    pub fn next(self) -> CommentFilter {
+        match self {
+            CommentFilter::All => CommentFilter::Open,
+            CommentFilter::Open => CommentFilter::Sent,
+            CommentFilter::Sent => CommentFilter::Resolved,
+            CommentFilter::Resolved => CommentFilter::All,
+        }
+    }
+
+    pub fn matches(self, comment: &crate::comments::Comment) -> bool {
+        match self {
+            CommentFilter::All => true,
+            CommentFilter::Open => !comment.resolved,
+            CommentFilter::Sent => comment.sent && !comment.resolved,
+            CommentFilter::Resolved => comment.resolved || comment.addressed,
         }
     }
 }
@@ -54,6 +93,7 @@ pub enum Mode {
     StashTitle,
     Visual,
     Palette,
+    WorktreePicker,
 }
 
 type PendingComment = Draft;
@@ -155,6 +195,13 @@ pub struct App {
     pub files_area: std::cell::Cell<Option<(u16, u16, u16, u16)>>,
     pub files_offset: std::cell::Cell<usize>,
     pub draft_saved_at: std::cell::Cell<Option<std::time::Instant>>,
+    pub comment_filter: CommentFilter,
+    pub selected_comments: std::collections::HashSet<u64>,
+    pub wait_send: bool,
+    pub sent_payload: Option<String>,
+    pub round_pick: usize,
+    pub worktrees: Vec<(String, String)>,
+    pub worktree_pick: usize,
 }
 
 pub fn doc_key(entry: &FileEntry) -> String {
@@ -211,7 +258,8 @@ fn key_to_string(key: KeyEvent) -> String {
 
 impl App {
     pub fn theme(&self) -> crate::theme::Theme {
-        crate::theme::Theme::new(self.config.light)
+        crate::theme::Theme::from_name(&self.config.theme)
+            .unwrap_or_else(|| crate::theme::Theme::new(self.config.light))
     }
 
     pub fn new(repo: &Path, session: Option<String>, block: Option<String>) -> Result<App> {
@@ -229,6 +277,7 @@ impl App {
         let scope = match saved.scope.as_deref() {
             Some("branch") => Scope::Branch,
             Some("since_send") => Scope::SinceSend,
+            Some("round") => Scope::Round,
             _ => Scope::All,
         };
         let mut app = App {
@@ -311,6 +360,13 @@ impl App {
             files_area: std::cell::Cell::new(None),
             files_offset: std::cell::Cell::new(0),
             draft_saved_at: std::cell::Cell::new(None),
+            comment_filter: CommentFilter::All,
+            selected_comments: std::collections::HashSet::new(),
+            wait_send: false,
+            sent_payload: None,
+            round_pick: 0,
+            worktrees: Vec::new(),
+            worktree_pick: 0,
         };
         git::ensure_excluded(&app.repo);
         app.refresh()?;
@@ -416,12 +472,24 @@ impl App {
                 .clone()
                 .filter(|sha| !sha.is_empty())
                 .unwrap_or_else(|| branch_base.clone()),
+            Scope::Round => self
+                .session
+                .rounds
+                .get(self.round_pick)
+                .map(|round| round.sha.clone())
+                .filter(|sha| !sha.is_empty())
+                .unwrap_or_else(|| branch_base.clone()),
             _ => branch_base,
         };
         self.snapshot = match self.scope {
             Scope::All => git::snapshot(&self.repo)?,
-            Scope::Branch | Scope::SinceSend => git::snapshot_branch(&self.repo, &base_rev)?,
+            Scope::Branch | Scope::SinceSend | Scope::Round => {
+                git::snapshot_branch(&self.repo, &base_rev)?
+            }
         };
+        self.snapshot
+            .files
+            .retain(|entry| !self.config.ignored(&entry.path));
         self.review_key = format!("{}..{}", base_rev, self.snapshot.head);
         self.docs.clear();
         self.hashes.clear();
@@ -663,6 +731,7 @@ impl App {
                 Scope::All => "all",
                 Scope::Branch => "branch",
                 Scope::SinceSend => "since_send",
+                Scope::Round => "round",
             }
             .to_string(),
         );
@@ -695,16 +764,46 @@ impl App {
         });
         self.save_session();
     }
-    pub(crate) fn record_send(&mut self, sha: &str, payload: Option<String>) {
+    pub(crate) fn record_send(&mut self, sha: &str, ids: &[u64], payload: Option<String>) {
         if !sha.is_empty() {
             self.session.sent_base = Some(sha.to_string());
         }
+        self.session.push_round(sha, ids.to_vec());
         if let Some(payload) = payload {
             let dir = self.repo.join(".diffnote");
             let _ = std::fs::create_dir_all(&dir);
             let _ = std::fs::write(dir.join("last-send.json"), payload);
+            self.run_on_send_hook(ids.len());
         }
         self.save_session();
+    }
+
+    fn run_on_send_hook(&self, count: usize) {
+        let command = self.config.on_send.trim().to_string();
+        if command.is_empty() {
+            return;
+        }
+        let dir = self.repo.join(".diffnote");
+        let _ = std::fs::create_dir_all(&dir);
+        let payload = dir.join("last-send.json");
+        let meta = dir.join("last-send-meta.json");
+        let body = serde_json::json!({
+            "count": count,
+            "payload": payload.display().to_string(),
+            "repo": self.repo.display().to_string(),
+        });
+        let _ = std::fs::write(&meta, body.to_string());
+        let _ = std::process::Command::new("sh")
+            .arg("-c")
+            .arg(&command)
+            .env("DIFFNOTE_REPO", &self.repo)
+            .env("DIFFNOTE_PAYLOAD", &payload)
+            .env("DIFFNOTE_META", &meta)
+            .env("DIFFNOTE_COUNT", count.to_string())
+            .current_dir(&self.repo)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn();
     }
 
     pub(crate) fn restore_session(&mut self) {
@@ -771,6 +870,7 @@ impl App {
             Mode::StashTitle => self.handle_stash_title(&pressed),
             Mode::Visual => self.handle_visual(&pressed),
             Mode::Palette => self.handle_palette(&pressed, key),
+            Mode::WorktreePicker => self.handle_worktree_picker(&pressed),
             Mode::Loading => {}
         }
     }
@@ -1008,7 +1108,11 @@ impl App {
             }
             PendingCommand::Discard { path, untracked } => {
                 if self.guard() {
-                    let label = format!("discarded {}", path);
+                    if let Ok(backup) = git::backup_file(&self.repo, &path) {
+                        self.session.remember_discard(&backup, &path, untracked);
+                        self.save_session();
+                    }
+                    let label = format!("discarded {} · gD restores it", path);
                     self.report(git::discard_file(&self.repo, &path, untracked), &label);
                 } else {
                     self.status = "tree changed since render; press gr to refresh".to_string();
@@ -1155,6 +1259,16 @@ impl App {
             "palette" => self.open_palette(),
             "mark_reviewed" => self.toggle_reviewed_file(),
             "next_unreviewed" => self.jump_unreviewed(),
+            "comment_file" => self.open_file_comment(),
+            "comment_kind" => self.status.clone_from(&format!(
+                "comment kind is chosen while typing ({})",
+                self.config.key("comment_kind")
+            )),
+            "filter_comments" => self.cycle_comment_filter(),
+            "restore_discard" => self.restore_discard(),
+            "switch_worktree" => self.open_worktree_picker(),
+            "round_prev" => self.step_round(-1),
+            "round_next" => self.step_round(1),
             "history" => self.open_history(),
             "search" => self.open_search(),
             "next_match" => self.cycle_match(1),
@@ -1596,6 +1710,39 @@ impl App {
             Err(error) => self.status = error.to_string(),
         }
     }
+    pub fn scope_label(&self) -> String {
+        match self.scope {
+            Scope::Round => format!(
+                "round {}/{}",
+                self.round_pick + 1,
+                self.session.rounds.len().max(1)
+            ),
+            other => other.label().to_string(),
+        }
+    }
+
+    pub(crate) fn step_round(&mut self, delta: i32) {
+        let last = self.session.rounds.len();
+        if last == 0 {
+            self.status = "no sends recorded yet; press s to send comments".to_string();
+            return;
+        }
+        let current = if self.scope == Scope::Round {
+            self.round_pick as i32
+        } else {
+            (last - 1) as i32
+        };
+        self.round_pick = (current + delta).clamp(0, (last - 1) as i32) as usize;
+        self.scope = Scope::Round;
+        self.selected = 0;
+        self.cursor = 0;
+        self.h_scroll = 0;
+        match self.refresh() {
+            Ok(()) => self.status = self.scope_label(),
+            Err(error) => self.status = error.to_string(),
+        }
+    }
+
     pub(crate) fn open_commit_info(&mut self) {
         let Some((path, number)) = self.cursor_line() else {
             self.status = "no line under the cursor".to_string();
@@ -2054,5 +2201,55 @@ mod tests {
         app.dispatch_action("commit_info");
         assert_eq!(app.mode, Mode::Normal);
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn ignore_patterns_rounds_and_filters_hold_together() {
+        let repo = scratch("ignore-round");
+        std::fs::write(repo.join("keep.rs"), "one\n").unwrap();
+        std::fs::write(repo.join("Cargo.lock"), "lock\n").unwrap();
+        let mut app = App::new(&repo, None, None).unwrap();
+        app.config.ignore = vec!["*.lock".to_string()];
+        app.refresh().unwrap();
+        assert!(
+            app.snapshot
+                .files
+                .iter()
+                .all(|entry| entry.path != "Cargo.lock")
+        );
+        assert!(
+            app.snapshot
+                .files
+                .iter()
+                .any(|entry| entry.path == "keep.rs")
+        );
+
+        let head = app.snapshot.head.clone();
+        app.comments.add(
+            crate::comments::Draft {
+                path: "keep.rs".to_string(),
+                section: Section::Untracked,
+                side: crate::comments::Side::Right,
+                line_no: 1,
+                end_line: None,
+                line_text: "one".to_string(),
+                code: Vec::new(),
+                content_hash: "h".to_string(),
+                kind: crate::comments::Kind::Issue,
+            },
+            "rename this".to_string(),
+        );
+        assert!(app.send_ids().is_empty());
+        assert_eq!(app.visible_comment_ids(), vec![1]);
+        app.comment_filter = CommentFilter::Resolved;
+        assert!(app.visible_comment_ids().is_empty());
+        app.comment_filter = CommentFilter::All;
+
+        app.record_send(&head, &[1], None);
+        assert_eq!(app.session.rounds.len(), 1);
+        app.step_round(0);
+        assert_eq!(app.scope, Scope::Round);
+        assert_eq!(app.scope_label(), "round 1/1");
+        let _ = std::fs::remove_dir_all(&repo);
     }
 }

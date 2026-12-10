@@ -10,6 +10,19 @@ pub struct SavedDraft {
 }
 
 #[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
+pub struct Round {
+    pub sha: String,
+    #[serde(default)]
+    pub ids: Vec<u64>,
+}
+
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+pub struct UndoDiscard {
+    pub backup: String,
+    pub path: String,
+    pub untracked: bool,
+}
+#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct Session {
     #[serde(default)]
     pub split: Option<bool>,
@@ -35,6 +48,10 @@ pub struct Session {
     pub reviewed: HashMap<String, BTreeSet<String>>,
     #[serde(default)]
     pub reviewed_order: Vec<String>,
+    #[serde(default)]
+    pub rounds: Vec<Round>,
+    #[serde(default)]
+    pub undo: Option<UndoDiscard>,
 }
 
 impl Session {
@@ -83,6 +100,27 @@ impl Session {
         paths.insert(path.to_string());
         true
     }
+
+    pub fn push_round(&mut self, sha: &str, ids: Vec<u64>) {
+        if sha.is_empty() {
+            return;
+        }
+        self.rounds.push(Round {
+            sha: sha.to_string(),
+            ids,
+        });
+        while self.rounds.len() > 20 {
+            self.rounds.remove(0);
+        }
+    }
+
+    pub fn remember_discard(&mut self, backup: &str, path: &str, untracked: bool) {
+        self.undo = Some(UndoDiscard {
+            backup: backup.to_string(),
+            path: path.to_string(),
+            untracked,
+        });
+    }
 }
 
 #[cfg(test)]
@@ -114,5 +152,20 @@ mod tests {
                 .get("k")
                 .is_none_or(|paths| paths.is_empty())
         );
+    }
+
+    #[test]
+    fn rounds_accumulate_and_undo_discard_round_trips() {
+        let mut session = Session::default();
+        session.push_round("abcdef1", vec![1, 2]);
+        session.push_round("1234567", vec![3]);
+        session.remember_discard("deadbee", "src/a.rs", false);
+        let text = serde_json::to_string(&session).unwrap();
+        let parsed: Session = serde_json::from_str(&text).unwrap();
+        assert_eq!(parsed.rounds.len(), 2);
+        assert_eq!(parsed.rounds[1].ids, vec![3]);
+        let undo = parsed.undo.unwrap();
+        assert_eq!(undo.backup, "deadbee");
+        assert_eq!(undo.path, "src/a.rs");
     }
 }

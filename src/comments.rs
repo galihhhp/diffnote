@@ -18,6 +18,44 @@ impl Side {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub enum Kind {
+    #[default]
+    Note,
+    Nit,
+    Issue,
+    Question,
+}
+
+impl Kind {
+    pub fn tag(self) -> &'static str {
+        match self {
+            Kind::Note => "note",
+            Kind::Nit => "nit",
+            Kind::Issue => "issue",
+            Kind::Question => "question",
+        }
+    }
+
+    pub fn next(self) -> Kind {
+        match self {
+            Kind::Note => Kind::Issue,
+            Kind::Issue => Kind::Nit,
+            Kind::Nit => Kind::Question,
+            Kind::Question => Kind::Note,
+        }
+    }
+
+    fn prefix(self) -> &'static str {
+        match self {
+            Kind::Note => "",
+            Kind::Issue => "[ISSUE] ",
+            Kind::Nit => "[nit] ",
+            Kind::Question => "[question] ",
+        }
+    }
+}
+
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Comment {
     pub id: u64,
@@ -42,14 +80,25 @@ pub struct Comment {
     pub end_line: Option<usize>,
     #[serde(default)]
     pub code: Vec<String>,
+    #[serde(default)]
+    pub kind: Kind,
+    #[serde(default)]
+    pub replies: Vec<String>,
 }
 
 impl Comment {
     pub fn label(&self) -> String {
+        if self.line_no == 0 {
+            return "file".to_string();
+        }
         match self.end_line {
             Some(end) if end != self.line_no => format!("{}-{}", self.line_no, end),
             _ => self.line_no.to_string(),
         }
+    }
+
+    pub fn is_file_level(&self) -> bool {
+        self.line_no == 0
     }
 }
 
@@ -63,6 +112,8 @@ pub struct Draft {
     pub line_text: String,
     pub code: Vec<String>,
     pub content_hash: String,
+    #[serde(default)]
+    pub kind: Kind,
 }
 
 #[derive(Default, Debug, serde::Serialize, serde::Deserialize)]
@@ -91,7 +142,13 @@ impl CommentStore {
             resolution: None,
             end_line: draft.end_line,
             code: draft.code,
+            kind: draft.kind,
+            replies: Vec::new(),
         });
+    }
+
+    pub fn get(&self, id: u64) -> Option<&Comment> {
+        self.items.iter().find(|comment| comment.id == id)
     }
 
     pub fn unsent(&self) -> Vec<&Comment> {
@@ -101,10 +158,23 @@ impl CommentStore {
             .collect()
     }
 
-    pub fn mark_sent(&mut self, sha: &str) {
+    pub fn unsent_selected(&self, ids: &[u64]) -> Vec<&Comment> {
+        if ids.is_empty() {
+            return self.unsent();
+        }
+        self.items
+            .iter()
+            .filter(|comment| !comment.sent && !comment.resolved && ids.contains(&comment.id))
+            .collect()
+    }
+
+    pub fn mark_ids_sent(&mut self, sha: &str, ids: &[u64]) {
         let sha = (!sha.is_empty()).then(|| sha.to_string());
         for comment in &mut self.items {
             if comment.resolved || comment.sent {
+                continue;
+            }
+            if !ids.is_empty() && !ids.contains(&comment.id) {
                 continue;
             }
             comment.sent = true;
@@ -124,6 +194,16 @@ impl CommentStore {
         }
     }
 
+    pub fn reply(&mut self, id: u64, text: String) -> bool {
+        match self.items.iter_mut().find(|comment| comment.id == id) {
+            Some(comment) => {
+                comment.replies.push(text);
+                true
+            }
+            None => false,
+        }
+    }
+
     pub fn unresolved(&self) -> Vec<&Comment> {
         self.items
             .iter()
@@ -136,6 +216,7 @@ impl CommentStore {
             .iter()
             .filter(|comment| {
                 comment.path == path
+                    && !comment.is_file_level()
                     && (comment.line_no == line_no
                         || comment.end_line.is_some_and(|end| {
                             (comment.line_no.min(end)..=comment.line_no.max(end)).contains(&line_no)
@@ -149,6 +230,11 @@ impl CommentStore {
         self.payload_from(&unsent)
     }
 
+    pub fn payload_of(&self, ids: &[u64]) -> String {
+        let batch = self.unsent_selected(ids);
+        self.payload_from(&batch)
+    }
+
     pub fn payload_all(&self) -> String {
         let all: Vec<&Comment> = self.items.iter().collect();
         self.payload_from(&all)
@@ -160,12 +246,14 @@ impl CommentStore {
             .map(|comment| {
                 serde_json::json!({
                     "id": comment.id,
+                    "kind": comment.kind.tag(),
                     "path": comment.path,
                     "side": comment.side.tag(),
                     "line": comment.label(),
                     "text": comment.text,
                     "code": comment.code,
                     "addressed": comment.addressed,
+                    "replies": comment.replies,
                 })
             })
             .collect();
@@ -175,7 +263,13 @@ impl CommentStore {
     fn payload_from(&self, comments: &[&Comment]) -> String {
         let mut blocks = vec!["Code review comments from my editor:".to_string()];
         for (index, comment) in comments.iter().enumerate() {
-            let mut block = format!("{}. {}:{}", index + 1, comment.path, comment.label());
+            let mut block = format!(
+                "{}. {}{}:{}",
+                index + 1,
+                comment.kind.prefix(),
+                comment.path,
+                comment.label()
+            );
             if comment.code.is_empty() && !comment.line_text.is_empty() {
                 block.push_str(&format!("\n   │ {}", comment.line_text));
             }
@@ -188,6 +282,9 @@ impl CommentStore {
             }
             for line in text {
                 block.push_str(&format!("\n   │ {}", line));
+            }
+            for reply in &comment.replies {
+                block.push_str(&format!("\n   │ You replied: {}", reply));
             }
             if comment.addressed {
                 block.push_str("\n   │ (the reviewed line is gone; likely addressed)");
@@ -204,6 +301,11 @@ impl CommentStore {
 
     pub fn reanchor(&mut self, docs: &HashMap<String, DiffDoc>, hashes: &HashMap<String, String>) {
         for comment in &mut self.items {
+            if comment.is_file_level() {
+                comment.orphan = false;
+                comment.addressed = false;
+                continue;
+            }
             let key = format!("{}:{}", comment.path, comment.section.tag());
             let Some(new_hash) = hashes.get(&key) else {
                 comment.orphan = true;
@@ -300,6 +402,17 @@ mod tests {
             line_text: "let x = 1;".to_string(),
             code: vec!["let x = 1;".to_string(), "let y = 2;".to_string()],
             content_hash: "abc".to_string(),
+            kind: Kind::Note,
+        }
+    }
+
+    fn file_draft() -> Draft {
+        Draft {
+            line_no: 0,
+            end_line: None,
+            line_text: String::new(),
+            code: Vec::new(),
+            ..draft()
         }
     }
 
@@ -323,7 +436,7 @@ mod tests {
     fn payload_all_includes_sent_comments() {
         let mut store = CommentStore::default();
         store.add(draft(), "note".to_string());
-        store.mark_sent("abc");
+        store.mark_ids_sent("abc", &[]);
         assert!(!store.payload().contains("note"));
         assert!(store.payload_all().contains("note"));
     }
@@ -367,6 +480,7 @@ mod tests {
         assert!(json.contains("\"id\": 1"));
         assert!(json.contains("rename this"));
         assert!(json.contains("\"side\": \"right\""));
+        assert!(json.contains("\"kind\": \"note\""));
     }
 
     #[test]
@@ -384,5 +498,54 @@ mod tests {
         assert_eq!(store.items.len(), 1);
         assert_eq!(store.items[0].end_line, None);
         assert!(store.items[0].code.is_empty());
+        assert_eq!(store.items[0].kind, Kind::Note);
+        assert!(store.items[0].replies.is_empty());
+    }
+
+    #[test]
+    fn kind_prefixes_the_payload() {
+        let mut store = CommentStore::default();
+        let mut issue = draft();
+        issue.kind = Kind::Issue;
+        store.add(issue, "handle the error".to_string());
+        let payload = store.payload();
+        assert!(payload.contains("1. [ISSUE] a.rs:4-6"));
+        assert_eq!(Kind::Note.next(), Kind::Issue);
+        assert_eq!(Kind::Question.next(), Kind::Note);
+    }
+
+    #[test]
+    fn file_level_comments_stay_off_lines_and_skip_reanchoring() {
+        let mut store = CommentStore::default();
+        store.add(file_draft(), "wrong module".to_string());
+        assert_eq!(store.items[0].label(), "file");
+        assert!(store.for_line("a.rs", 0).is_empty());
+        assert!(store.for_line("a.rs", 4).is_empty());
+        let mut hashes = HashMap::new();
+        hashes.insert(
+            format!("a.rs:{}", Section::Unstaged.tag()),
+            "different".to_string(),
+        );
+        store.reanchor(&HashMap::new(), &hashes);
+        assert!(!store.items[0].orphan);
+        assert!(!store.items[0].addressed);
+        assert!(store.payload().contains("a.rs:file"));
+    }
+
+    #[test]
+    fn selection_limits_the_batch_and_replies_round_trip() {
+        let mut store = CommentStore::default();
+        store.add(draft(), "first".to_string());
+        store.add(draft(), "second".to_string());
+        assert_eq!(store.unsent_selected(&[]).len(), 2);
+        assert_eq!(store.unsent_selected(&[2]).len(), 1);
+        assert!(store.payload_of(&[2]).contains("second"));
+        assert!(!store.payload_of(&[2]).contains("first"));
+        assert!(store.reply(1, "done in 4f2a".to_string()));
+        assert!(!store.reply(99, "nope".to_string()));
+        assert!(store.payload().contains("You replied: done in 4f2a"));
+        store.mark_ids_sent("sha", &[2]);
+        assert!(!store.items[0].sent);
+        assert!(store.items[1].sent);
     }
 }

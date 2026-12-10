@@ -236,4 +236,78 @@ impl App {
             }
         }
     }
+
+    pub(crate) fn restore_discard(&mut self) {
+        let Some(undo) = self.session.undo.clone() else {
+            self.status = "nothing to restore".to_string();
+            return;
+        };
+        let path = undo.path.clone();
+        match git::restore_backup(&self.repo, &undo.backup, &path) {
+            Ok(()) => {
+                self.session.undo = None;
+                self.save_session();
+                self.report(Ok::<(), anyhow::Error>(()), &format!("restored {}", path));
+            }
+            Err(error) => self.status = format!("restore failed: {}", error),
+        }
+    }
+
+    pub(crate) fn open_worktree_picker(&mut self) {
+        self.worktrees = git::worktree_list(&self.repo);
+        if self.worktrees.len() <= 1 {
+            self.status = "no other worktrees for this repository".to_string();
+            return;
+        }
+        self.worktree_pick = 0;
+        self.mode = Mode::WorktreePicker;
+        self.status = "worktrees: j/k select, Enter switches, Esc cancels".to_string();
+    }
+
+    pub(crate) fn handle_worktree_picker(&mut self, pressed: &str) {
+        if pressed == "Esc" || pressed == self.config.key("cancel") || pressed == "q" {
+            self.mode = Mode::Normal;
+            return;
+        }
+        if pressed == "Up" || pressed == self.config.key("up") {
+            self.worktree_pick = self.worktree_pick.saturating_sub(1);
+            return;
+        }
+        if pressed == "Down" || pressed == self.config.key("down") {
+            self.worktree_pick =
+                (self.worktree_pick + 1).min(self.worktrees.len().saturating_sub(1));
+            return;
+        }
+        if pressed == "Enter" || pressed == self.config.key("confirm") {
+            let Some((path, branch)) = self.worktrees.get(self.worktree_pick).cloned() else {
+                self.mode = Mode::Normal;
+                return;
+            };
+            self.mode = Mode::Normal;
+            self.switch_worktree(&path, &branch);
+        }
+    }
+
+    fn switch_worktree(&mut self, path: &str, branch: &str) {
+        let target = std::path::PathBuf::from(path);
+        if git::root_in(&target).is_err() {
+            self.status = format!("{} is not a git worktree", path);
+            return;
+        }
+        self.save_session();
+        self.repo = target;
+        self.session = crate::session::Session::load(&self.repo);
+        self.comments = crate::comments::CommentStore::load(&self.repo);
+        self.selected_comments.clear();
+        self.round_pick = 0;
+        self.selected = 0;
+        self.cursor = 0;
+        self.h_scroll = 0;
+        self.blame_cache.clear();
+        self.tree_token.clear();
+        match self.refresh() {
+            Ok(()) => self.status = format!("worktree {} ({})", path, branch),
+            Err(error) => self.status = error.to_string(),
+        }
+    }
 }

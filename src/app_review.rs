@@ -47,11 +47,13 @@ impl App {
             self.status = "no comments yet".to_string();
             return;
         }
-        if self.comment_pick >= self.comments.items.len() {
+        if self.comment_pick >= self.visible_comment_ids().len() {
             self.comment_pick = 0;
         }
         self.mode = Mode::CommentPanel;
-        self.status = "comments: j/k select, m edit, d delete, Enter jump, Esc back".to_string();
+        self.status =
+            "comments: j/k select · Space pick · f filter · m edit · d delete · Enter jump"
+                .to_string();
     }
 
     pub(crate) fn handle_comment_panel(&mut self, pressed: &str) {
@@ -63,16 +65,43 @@ impl App {
             self.mode = Mode::Normal;
             return;
         }
-        let length = self.comments.items.len();
+        if pressed == self.config.key("filter_comments") {
+            self.comment_filter = self.comment_filter.next();
+            self.comment_pick = 0;
+            self.status = format!("comments: {} only", self.comment_filter.label());
+            return;
+        }
+        let visible = self.visible_comment_ids();
         if pressed == "Up" || pressed == self.config.key("up") {
             self.comment_pick = self.comment_pick.saturating_sub(1);
             return;
         }
         if pressed == "Down" || pressed == self.config.key("down") {
-            self.comment_pick = (self.comment_pick + 1).min(length.saturating_sub(1));
+            self.comment_pick = (self.comment_pick + 1).min(visible.len().saturating_sub(1));
             return;
         }
-        let Some(comment) = self.comments.items.get(self.comment_pick).cloned() else {
+        if pressed == " " {
+            if let Some(id) = visible.get(self.comment_pick).copied()
+                && self.comments.get(id).is_some()
+            {
+                if self.selected_comments.remove(&id) {
+                    self.status = format!("comment {} unselected", id);
+                } else {
+                    self.selected_comments.insert(id);
+                    self.status = format!(
+                        "comment {} picked · {} picked · s sends only these",
+                        id,
+                        self.selected_comments.len()
+                    );
+                }
+            }
+            return;
+        }
+        let Some(comment) = visible
+            .get(self.comment_pick)
+            .and_then(|id| self.comments.get(*id))
+            .cloned()
+        else {
             self.mode = Mode::Normal;
             return;
         };
@@ -99,17 +128,75 @@ impl App {
         }
         if pressed == self.config.key("delete") {
             self.comments.items.retain(|item| item.id != comment.id);
+            self.selected_comments.remove(&comment.id);
             let _ = self.comments.save(&self.repo);
-            self.comment_pick = self
-                .comment_pick
-                .min(self.comments.items.len().saturating_sub(1));
+            let remaining = self.visible_comment_ids().len();
+            self.comment_pick = self.comment_pick.min(remaining.saturating_sub(1));
             self.status = "comment deleted".to_string();
-            if self.comments.items.is_empty() {
+            if remaining == 0 {
                 self.mode = Mode::Normal;
             }
             return;
         }
         self.handle_normal(pressed);
+    }
+
+    pub(crate) fn visible_comment_ids(&self) -> Vec<u64> {
+        self.comments
+            .items
+            .iter()
+            .filter(|comment| self.comment_filter.matches(comment))
+            .map(|comment| comment.id)
+            .collect()
+    }
+
+    pub(crate) fn cycle_comment_filter(&mut self) {
+        self.comment_filter = self.comment_filter.next();
+        self.comment_pick = 0;
+        self.status = format!(
+            "comment filter: {} ({} shown)",
+            self.comment_filter.label(),
+            self.visible_comment_ids().len()
+        );
+    }
+
+    pub(crate) fn open_file_comment(&mut self) {
+        let Some(entry) = self.current_file().cloned() else {
+            self.status = "no file selected".to_string();
+            return;
+        };
+        let key = doc_key(&entry);
+        self.pending_comment = Some(Draft {
+            path: entry.path.clone(),
+            section: entry.section,
+            side: Side::Right,
+            line_no: 0,
+            end_line: None,
+            line_text: String::new(),
+            code: Vec::new(),
+            content_hash: String::new(),
+            kind: crate::comments::Kind::Note,
+        });
+        self.editing_id = None;
+        self.visual_anchor = None;
+        self.input.clear();
+        self.status = "file-level comment: Enter saves, C-t changes kind".to_string();
+        let _ = key;
+        self.mode = Mode::CommentInput;
+    }
+
+    pub(crate) fn send_ids(&self) -> Vec<u64> {
+        let mut ids: Vec<u64> = self.selected_comments.iter().copied().collect();
+        ids.sort_unstable();
+        ids
+    }
+
+    pub(crate) fn finish_if_waiting(&mut self, payload: &str) {
+        if !self.wait_send {
+            return;
+        }
+        self.sent_payload = Some(payload.to_string());
+        self.should_quit = true;
     }
 
     pub(crate) fn open_comment(&mut self) {
@@ -159,6 +246,7 @@ impl App {
             line_text: line.text.clone(),
             code,
             content_hash: self.hashes.get(&key).cloned().unwrap_or_default(),
+            kind: crate::comments::Kind::Note,
         });
         self.editing_id = None;
         self.visual_anchor = None;
@@ -189,8 +277,12 @@ impl App {
     }
 
     pub(crate) fn open_send_picker(&mut self) {
-        if self.comments.unsent().is_empty() {
-            self.status = "no unsent comments".to_string();
+        if self.comments.unsent_selected(&self.send_ids()).is_empty() {
+            self.status = if self.selected_comments.is_empty() {
+                "no unsent comments".to_string()
+            } else {
+                "the picked comments are already sent; Space deselects them".to_string()
+            };
             return;
         }
         self.candidates = transport::candidates(
@@ -210,7 +302,8 @@ impl App {
     }
 
     pub(crate) fn deliver(&mut self, target: &Target) {
-        let payload = self.comments.payload();
+        let ids = self.send_ids();
+        let payload = self.comments.payload_of(&ids);
         match transport::send(
             target,
             &payload,
@@ -220,12 +313,13 @@ impl App {
         ) {
             Ok(message) => {
                 let sha = self.snapshot.head.clone();
-                let batch = self.comments.unsent();
-                let payload = CommentStore::payload_json(&batch);
-                self.comments.mark_sent(&sha);
-                self.record_send(&sha, payload);
+                let json = CommentStore::payload_json(&self.comments.unsent_selected(&ids));
+                self.comments.mark_ids_sent(&sha, &ids);
+                self.record_send(&sha, &ids, json);
                 let _ = self.comments.save(&self.repo);
+                self.selected_comments.clear();
                 self.status = message;
+                self.finish_if_waiting(&payload);
             }
             Err(error) => self.status = format!("send failed: {}", error),
         }
@@ -236,7 +330,8 @@ impl App {
             self.status = "no unsent comments".to_string();
             return;
         }
-        let payload = self.comments.payload();
+        let ids = self.send_ids();
+        let payload = self.comments.payload_of(&ids);
         match transport::send(
             &Target::NewTab,
             &payload,
@@ -246,12 +341,13 @@ impl App {
         ) {
             Ok(message) => {
                 let sha = self.snapshot.head.clone();
-                let batch = self.comments.unsent();
-                let payload = CommentStore::payload_json(&batch);
-                self.comments.mark_sent(&sha);
-                self.record_send(&sha, payload);
+                let json = CommentStore::payload_json(&self.comments.unsent_selected(&ids));
+                self.comments.mark_ids_sent(&sha, &ids);
+                self.record_send(&sha, &ids, json);
                 let _ = self.comments.save(&self.repo);
+                self.selected_comments.clear();
                 self.status = message;
+                self.finish_if_waiting(&payload);
             }
             Err(error) => self.status = format!("new tab failed: {}", error),
         }
@@ -320,6 +416,22 @@ impl App {
             self.save_session();
             return;
         }
+        if self.mode == Mode::CommentInput && pressed == self.config.key("comment_kind") {
+            if let Some(draft) = self.pending_comment.as_mut() {
+                draft.kind = draft.kind.next();
+                let tag = draft.kind.tag();
+                self.status = format!("comment kind: {}", tag);
+            } else if let Some(id) = self.editing_id {
+                if let Some(comment) = self.comments.items.iter_mut().find(|item| item.id == id) {
+                    comment.kind = comment.kind.next();
+                    let tag = comment.kind.tag();
+                    self.status = format!("comment kind: {}", tag);
+                }
+                let _ = self.comments.save(&self.repo);
+            }
+            return;
+        }
+
         if pressed == "C-g" && self.mode == Mode::CommitInput && self.pending_generate.is_none() {
             self.generate_commit_message();
             return;

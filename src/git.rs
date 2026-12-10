@@ -945,6 +945,50 @@ pub fn stash_pop(repo: &Path, reference: &str) -> Result<String> {
     run(repo, &["stash", "pop", reference])
 }
 
+pub fn backup_file(repo: &Path, path: &str) -> Result<String> {
+    let source = repo.join(path);
+    let dir = repo.join(".diffnote/undo");
+    std::fs::create_dir_all(&dir)?;
+    ensure_excluded(repo);
+    let name = path.replace('/', "_");
+    let target = dir.join(name);
+    std::fs::copy(&source, &target)?;
+    Ok(target.display().to_string())
+}
+
+pub fn restore_backup(repo: &Path, backup: &str, path: &str) -> Result<()> {
+    let target = repo.join(path);
+    if let Some(parent) = target.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::copy(backup, &target)?;
+    Ok(())
+}
+
+pub fn worktree_list(repo: &Path) -> Vec<(String, String)> {
+    let Ok(text) = run(repo, &["worktree", "list", "--porcelain"]) else {
+        return Vec::new();
+    };
+    let mut items = Vec::new();
+    let mut current: Option<(String, String)> = None;
+    for line in text.lines() {
+        if let Some(rest) = line.strip_prefix("worktree ") {
+            if let Some(entry) = current.take() {
+                items.push(entry);
+            }
+            current = Some((rest.trim().to_string(), "detached".to_string()));
+        } else if let Some(rest) = line.strip_prefix("branch ")
+            && let Some(entry) = current.as_mut()
+        {
+            entry.1 = rest.trim().trim_start_matches("refs/heads/").to_string();
+        }
+    }
+    if let Some(entry) = current.take() {
+        items.push(entry);
+    }
+    items
+}
+
 pub fn commit(repo: &Path, message: &str) -> Result<String> {
     run(repo, &["commit", "-m", message])
 }

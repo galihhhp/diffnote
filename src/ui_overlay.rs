@@ -20,8 +20,17 @@ impl Ctx<'_> {
     }
 }
 
-pub fn frame(app: &App) -> Option<(&'static str, u16, u16, Vec<(&'static str, &'static str)>)> {
+pub fn frame(
+    app: &App,
+    width: u16,
+) -> Option<(&'static str, u16, u16, Vec<(&'static str, &'static str)>)> {
     let frame = match app.mode {
+        Mode::WorktreePicker => (
+            " Switch worktree ",
+            72,
+            12,
+            vec![("j/k", "select"), ("Enter", "switch"), ("Esc", "cancel")],
+        ),
         Mode::CommentInput => (
             if app.editing_id.is_some() {
                 " Edit comment "
@@ -61,9 +70,9 @@ pub fn frame(app: &App) -> Option<(&'static str, u16, u16, Vec<(&'static str, &'
         ),
         Mode::Help => (
             " Keys ",
-            84,
-            (app.config.keys.len().div_ceil(2) as u16 + 6).min(34),
-            vec![("?", "close")],
+            96,
+            help_height(app, width as usize),
+            vec![("?", "close"), ("j/k", "scroll")],
         ),
         Mode::FilePicker => (
             " Jump to file ",
@@ -143,6 +152,270 @@ pub fn frame(app: &App) -> Option<(&'static str, u16, u16, Vec<(&'static str, &'
     Some(frame)
 }
 
+const HELP_GROUPS: [(&str, &[&str]); 8] = [
+    (
+        "Move",
+        &[
+            "up",
+            "down",
+            "prev_hunk",
+            "next_hunk",
+            "scroll_left",
+            "scroll_right",
+            "scroll_reset",
+            "search",
+            "prev_match",
+            "next_match",
+            "goto_file",
+        ],
+    ),
+    (
+        "Files",
+        &[
+            "prev_file",
+            "next_file",
+            "toggle_whole_file",
+            "mark_reviewed",
+            "next_unreviewed",
+            "visual_select",
+            "copy",
+            "yank_hunk",
+        ],
+    ),
+    (
+        "Notes",
+        &[
+            "comment",
+            "comment_file",
+            "comment_kind",
+            "filter_comments",
+            "focus_comments",
+            "edit_comment",
+            "delete",
+            "resend_comments",
+        ],
+    ),
+    ("Send", &["send", "pick_target"]),
+    (
+        "Scope",
+        &[
+            "scope_all",
+            "scope_branch",
+            "scope_since_send",
+            "round_prev",
+            "round_next",
+            "pick_base",
+        ],
+    ),
+    (
+        "Git",
+        &[
+            "stage",
+            "stage_all",
+            "stage_hunk",
+            "stage_selection",
+            "unstage",
+            "unstage_all",
+            "discard",
+            "restore_discard",
+            "commit",
+            "commit_info",
+            "rename_branch",
+            "push",
+            "force_push",
+            "pull",
+            "stash_push",
+            "stash_pop",
+            "refresh",
+            "switch_worktree",
+        ],
+    ),
+    (
+        "View",
+        &[
+            "toggle_split",
+            "toggle_comments",
+            "toggle_view",
+            "toggle_wrap",
+            "context_more",
+            "context_less",
+            "history",
+            "blame",
+            "open_editor_tab",
+            "open_editor_float",
+        ],
+    ),
+    (
+        "System",
+        &["palette", "help", "newline", "confirm", "cancel", "quit"],
+    ),
+];
+
+struct HelpSection {
+    title: &'static str,
+    items: Vec<(String, String)>,
+}
+
+fn help_sections(keys: &std::collections::HashMap<String, String>) -> Vec<HelpSection> {
+    let mut sections: Vec<HelpSection> = Vec::new();
+    let mut used: std::collections::HashSet<&str> = std::collections::HashSet::new();
+    for (title, actions) in HELP_GROUPS {
+        let mut items: Vec<(String, String)> = Vec::new();
+        for action in actions {
+            if let Some(key) = keys.get(*action) {
+                used.insert(action);
+                items.push((key.clone(), action.replace('_', " ")));
+            }
+        }
+        if !items.is_empty() {
+            sections.push(HelpSection { title, items });
+        }
+    }
+    let mut rest: Vec<(&String, &String)> = keys
+        .iter()
+        .filter(|(action, _)| !used.contains(action.as_str()))
+        .collect();
+    rest.sort_by(|a, b| a.0.cmp(b.0));
+    if !rest.is_empty() {
+        sections.push(HelpSection {
+            title: "Other",
+            items: rest
+                .into_iter()
+                .map(|(action, key)| (key.clone(), action.replace('_', " ")))
+                .collect(),
+        });
+    }
+    sections
+}
+
+fn help_widths(sections: &[HelpSection]) -> (usize, usize) {
+    let key_w = sections
+        .iter()
+        .flat_map(|section| section.items.iter())
+        .map(|(key, _)| key.chars().count())
+        .max()
+        .unwrap_or(4)
+        .clamp(3, 9);
+    let label_w = sections
+        .iter()
+        .flat_map(|section| section.items.iter())
+        .map(|(_, label)| label.chars().count())
+        .max()
+        .unwrap_or(12)
+        .clamp(10, 24);
+    (key_w, label_w)
+}
+
+fn help_columns(sections: Vec<HelpSection>, cols: usize) -> Vec<Vec<HelpSection>> {
+    let total: usize = sections
+        .iter()
+        .map(|section| 1 + section.items.len())
+        .sum::<usize>()
+        + sections.len().saturating_sub(1);
+    let target = total.div_ceil(cols.max(1));
+    let mut columns: Vec<Vec<HelpSection>> = vec![Vec::new()];
+    let mut height = 0usize;
+    for section in sections {
+        let own = 1 + section.items.len();
+        let extra = if height == 0 { own } else { own + 1 };
+        if height > 0 && height + extra > target && columns.len() < cols {
+            columns.push(Vec::new());
+            height = 0;
+        }
+        height += if height == 0 { own } else { own + 1 };
+        if let Some(last) = columns.last_mut() {
+            last.push(section);
+        }
+    }
+    columns.retain(|column| !column.is_empty());
+    columns
+}
+
+fn help_column_lines(
+    column: &[HelpSection],
+    key_w: usize,
+    label_w: usize,
+    t: crate::theme::Theme,
+) -> Vec<Line<'static>> {
+    let col_w = key_w + label_w + 1;
+    let mut lines = Vec::new();
+    for (index, section) in column.iter().enumerate() {
+        if index > 0 {
+            lines.push(Line::default());
+        }
+        let rule = col_w.saturating_sub(section.title.chars().count() + 2);
+        lines.push(Line::from(vec![
+            Span::styled(
+                format!("{} ", section.title),
+                Style::default().fg(t.accent).add_modifier(Modifier::BOLD),
+            ),
+            Span::styled("─".repeat(rule), Style::default().fg(t.dim)),
+        ]));
+        for (key, label) in &section.items {
+            lines.push(Line::from(vec![
+                Span::styled(
+                    format!("{:>width$}", key, width = key_w),
+                    Style::default().fg(t.accent).add_modifier(Modifier::BOLD),
+                ),
+                Span::raw(" "),
+                Span::styled(label.clone(), Style::default().fg(t.muted)),
+            ]));
+        }
+    }
+    lines
+}
+
+fn help_block(
+    keys: &std::collections::HashMap<String, String>,
+    t: crate::theme::Theme,
+    width: usize,
+) -> (Vec<Line<'static>>, usize) {
+    let sections = help_sections(keys);
+    let (key_w, label_w) = help_widths(&sections);
+    let col_w = key_w + label_w + 1;
+    let cols = (width / (col_w + 2)).clamp(1, 6);
+    let columns = help_columns(sections, cols);
+    let rendered: Vec<Vec<Line<'static>>> = columns
+        .iter()
+        .map(|column| help_column_lines(column, key_w, label_w, t))
+        .collect();
+    let rows = rendered.iter().map(Vec::len).max().unwrap_or(0);
+    let mut lines: Vec<Line<'static>> = Vec::with_capacity(rows);
+    for r in 0..rows {
+        let mut spans: Vec<Span<'static>> = Vec::new();
+        for (index, column) in rendered.iter().enumerate() {
+            match column.get(r) {
+                Some(line) => {
+                    let used = line.width();
+                    spans.extend(line.spans.iter().cloned());
+                    let gap = if index + 1 < rendered.len() { 2 } else { 0 };
+                    let pad = col_w.saturating_sub(used) + gap;
+                    if pad > 0 {
+                        spans.push(Span::raw(" ".repeat(pad)));
+                    }
+                }
+                None => {
+                    if index + 1 < rendered.len() {
+                        spans.push(Span::raw(" ".repeat(col_w + 2)));
+                    }
+                }
+            }
+        }
+        lines.push(Line::from(spans));
+    }
+    (lines, rows)
+}
+
+fn help_lines(app: &App, width: usize) -> Vec<Line<'static>> {
+    help_block(&app.config.keys, app.theme(), width).0
+}
+
+fn help_height(app: &App, width: usize) -> u16 {
+    let inner = (width as usize * 96 / 100).saturating_sub(4);
+    let (_, rows) = help_block(&app.config.keys, app.theme(), inner);
+    (rows + 4) as u16
+}
+
 pub fn body(frame: &mut Frame, ctx: &Ctx) -> Option<Vec<Line<'static>>> {
     let app = ctx.app;
     let t = app.theme();
@@ -151,6 +424,26 @@ pub fn body(frame: &mut Frame, ctx: &Ctx) -> Option<Vec<Line<'static>>> {
     let field_width = ctx.width();
     let mut lines: Vec<Line<'static>> = Vec::new();
     match app.mode {
+        Mode::WorktreePicker => {
+            for (position, (path, branch)) in app.worktrees.iter().enumerate() {
+                let selected = position == app.worktree_pick;
+                lines.push(Line::from(vec![
+                    Span::styled(
+                        if selected { "▸ " } else { "  " },
+                        Style::default().fg(t.accent),
+                    ),
+                    Span::styled(
+                        format!("{:<32}", branch),
+                        if selected {
+                            Style::default().fg(t.text).add_modifier(Modifier::BOLD)
+                        } else {
+                            Style::default().fg(t.muted)
+                        },
+                    ),
+                    Span::styled(path.clone(), Style::default().fg(t.dim)),
+                ]));
+            }
+        }
         Mode::Palette => {
             lines.push(Line::from(Span::styled(
                 format!("> {}", app.palette_query),
@@ -335,30 +628,7 @@ pub fn body(frame: &mut Frame, ctx: &Ctx) -> Option<Vec<Line<'static>>> {
             lines.push(Line::from(""));
         }
         Mode::Help => {
-            let mut entries: Vec<(&String, &String)> = app.config.keys.iter().collect();
-            entries.sort_by(|a, b| a.0.cmp(b.0));
-            let half = entries.len().div_ceil(2);
-            for row in 0..half {
-                let mut spans = Vec::new();
-                for column in 0..2 {
-                    let Some((action, key)) = entries.get(row + column * half) else {
-                        continue;
-                    };
-                    if column > 0 {
-                        spans.push(Span::raw("   "));
-                    }
-                    spans.push(Span::styled(
-                        format!(" {:>8} ", key),
-                        Style::default().fg(accent).add_modifier(Modifier::BOLD),
-                    ));
-                    spans.push(Span::styled(
-                        format!("  {:<22}", action),
-                        Style::default().fg(t.muted),
-                    ));
-                }
-                lines.push(Line::from(spans));
-            }
-            lines.push(Line::from(""));
+            lines = help_lines(app, ctx.width());
         }
         Mode::FilePicker => {
             lines.push(Line::from(Span::styled(
@@ -801,4 +1071,56 @@ fn render_history(frame: &mut Frame, ctx: &Ctx) {
         Span::styled(" close", Style::default().fg(t.muted)),
     ]);
     frame.render_widget(Paragraph::new(hint), rows[1]);
+}
+
+#[cfg(test)]
+mod help_layout_tests {
+    use super::*;
+
+    #[test]
+    fn every_default_key_lands_in_a_named_section() {
+        let config = crate::config::Config::defaults();
+        let sections = help_sections(&config.keys);
+        let items: usize = sections.iter().map(|section| section.items.len()).sum();
+        assert_eq!(items, config.keys.len());
+        assert!(
+            !sections.iter().any(|section| section.title == "Other"),
+            "an action is missing from HELP_GROUPS"
+        );
+        assert!(sections.len() >= 8);
+    }
+
+    #[test]
+    fn sections_stay_whole_and_the_block_fits_the_width() {
+        let config = crate::config::Config::defaults();
+        let theme = crate::theme::Theme::new(false);
+        let (lines, rows) = help_block(&config.keys, theme, 240);
+        assert!(lines.iter().all(|line| line.width() <= 240));
+        assert!(rows < config.keys.len(), "columns should compress the list");
+        let flat: Vec<String> = lines.iter().map(|line| line.to_string()).collect();
+        for title in [
+            "Move", "Files", "Notes", "Send", "Scope", "Git", "View", "System",
+        ] {
+            assert!(
+                flat.iter().any(|line| line.contains(title)),
+                "section {title} missing"
+            );
+        }
+    }
+
+    #[test]
+    fn narrow_terminals_fall_back_to_one_column() {
+        let config = crate::config::Config::defaults();
+        let theme = crate::theme::Theme::new(false);
+        let (lines, rows) = help_block(&config.keys, theme, 30);
+        assert_eq!(rows, lines.len());
+        assert!(lines.iter().all(|line| line.width() <= 30));
+        let joined = lines
+            .iter()
+            .map(|line| line.to_string())
+            .collect::<Vec<String>>()
+            .join("\n");
+        assert!(joined.contains("Move"));
+        assert!(joined.contains("System"));
+    }
 }

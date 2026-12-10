@@ -27,6 +27,9 @@ pub struct Config {
     pub generate_harness: String,
     pub base_branch: String,
     pub light: bool,
+    pub theme: String,
+    pub ignore: Vec<String>,
+    pub on_send: String,
 }
 
 fn default_keys() -> HashMap<String, String> {
@@ -93,6 +96,13 @@ fn default_keys() -> HashMap<String, String> {
         ("scope_since_send", "g4"),
         ("mark_reviewed", "x"),
         ("next_unreviewed", "X"),
+        ("comment_file", "gC"),
+        ("comment_kind", "C-t"),
+        ("filter_comments", "gf"),
+        ("restore_discard", "gD"),
+        ("switch_worktree", "W"),
+        ("round_prev", "g["),
+        ("round_next", "g]"),
     ];
     pairs
         .iter()
@@ -219,8 +229,35 @@ fn which(program: &str) -> bool {
         .any(|dir| std::path::Path::new(dir).join(program).is_file())
 }
 
+fn wildcard(pattern: &str, text: &str) -> bool {
+    let pattern: Vec<char> = pattern.chars().collect();
+    let text: Vec<char> = text.chars().collect();
+    let (mut p, mut t) = (0usize, 0usize);
+    let (mut star, mut resume) = (None, 0usize);
+    while t < text.len() {
+        if p < pattern.len() && (pattern[p] == '?' || pattern[p] == text[t]) {
+            p += 1;
+            t += 1;
+        } else if p < pattern.len() && pattern[p] == '*' {
+            star = Some(p);
+            resume = t;
+            p += 1;
+        } else if let Some(at) = star {
+            p = at + 1;
+            resume += 1;
+            t = resume;
+        } else {
+            return false;
+        }
+    }
+    while p < pattern.len() && pattern[p] == '*' {
+        p += 1;
+    }
+    p == pattern.len()
+}
+
 impl Config {
-    fn defaults() -> Config {
+    pub(crate) fn defaults() -> Config {
         Config {
             keys: default_keys(),
             send_mode: SendMode::Submit,
@@ -245,6 +282,9 @@ impl Config {
             editor_command: default_editor(),
             base_branch: "main".to_string(),
             light: false,
+            theme: "dark".to_string(),
+            ignore: Vec::new(),
+            on_send: String::new(),
         }
     }
 
@@ -328,15 +368,18 @@ impl Config {
                 "clipboard_command" => self.clipboard_command = value.to_string(),
                 "editor_command" => self.editor_command = value.to_string(),
                 "base_branch" => self.base_branch = value.to_string(),
+                "ignore" => self.ignore = parse_list(&value),
+                "on_send" => self.on_send = value.to_string(),
                 "theme" => {
-                    if value.eq_ignore_ascii_case("light") {
-                        self.light = true;
-                    } else if value.eq_ignore_ascii_case("dark") {
-                        self.light = false;
+                    if crate::theme::Theme::from_name(&value).is_some() {
+                        self.theme = value.to_ascii_lowercase();
+                        self.light = self.theme.contains("light");
                     } else {
                         warnings.push(format!(
-                            "line {}: theme must be light or dark, not {}",
-                            at, value
+                            "line {}: unknown theme {}; pick one of {}",
+                            at,
+                            value,
+                            crate::theme::NAMES.join(", ")
                         ));
                     }
                 }
@@ -368,6 +411,19 @@ impl Config {
             }
         }
         Ok(())
+    }
+
+    pub fn ignored(&self, path: &str) -> bool {
+        let name = path.rsplit('/').next().unwrap_or(path);
+        self.ignore
+            .iter()
+            .filter(|pattern| !pattern.trim().is_empty())
+            .any(|pattern| {
+                wildcard(
+                    pattern.trim(),
+                    if pattern.contains('/') { path } else { name },
+                )
+            })
     }
 
     pub fn action_for(&self, key: &str) -> Option<String> {
@@ -416,6 +472,9 @@ mod tests {
                 editor_command: "nvim".to_string(),
                 base_branch: "main".to_string(),
                 light: false,
+                theme: "dark".to_string(),
+                ignore: Vec::new(),
+                on_send: String::new(),
             };
             c.validate().unwrap();
             (c, String::new())
@@ -453,5 +512,31 @@ mod tests {
         );
         assert!(!config.keys.contains_key("notfy"));
         assert!(config.split);
+    }
+    #[test]
+    fn ignore_patterns_match_names_and_paths() {
+        let mut config = Config::defaults();
+        config.ignore = vec!["*.lock".to_string(), "dist/**".to_string()];
+        assert!(config.ignored("Cargo.lock"));
+        assert!(config.ignored("web/Cargo.lock"));
+        assert!(config.ignored("dist/bundle.js"));
+        assert!(!config.ignored("src/main.rs"));
+        assert!(!config.ignored("dist"));
+        assert!(wildcard("a*b*c", "axxbyyc"));
+        assert!(!wildcard("a*b*c", "axxbyy"));
+        assert!(wildcard("?.rs", "a.rs"));
+    }
+
+    #[test]
+    fn named_themes_parse_and_unknown_theme_warns() {
+        let mut config = Config::defaults();
+        let warnings = config.apply("[general]\ntheme = \"dracula\"\n");
+        assert!(warnings.is_empty());
+        assert_eq!(config.theme, "dracula");
+        assert!(!config.light);
+        let warnings = config.apply("[general]\ntheme = \"dracula\"\ntheme = \"nope\"\n");
+        assert_eq!(warnings.len(), 1);
+        assert!(warnings[0].contains("unknown theme nope"));
+        assert_eq!(config.theme, "dracula");
     }
 }

@@ -30,6 +30,7 @@ fn main() -> Result<()> {
     let mut block: Option<String> = None;
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut pager = false;
+    let mut wait = false;
     let mut index = 0;
     while index < args.len() {
         match args[index].as_str() {
@@ -44,6 +45,10 @@ fn main() -> Result<()> {
             "--block" if index + 1 < args.len() => {
                 block = Some(args[index + 1].clone());
                 index += 2;
+            }
+            "--wait" => {
+                wait = true;
+                index += 1;
             }
             "-" | "--stdin" => {
                 pager = true;
@@ -62,6 +67,9 @@ fn main() -> Result<()> {
         if command == "export" {
             return cli_export(&repo, &args[1..]);
         }
+        if command == "review" && !args.iter().any(|arg| arg == "--wait") {
+            return cli_review(&repo, &args[1..]);
+        }
     }
     let mut terminal = ratatui::init();
     let previous_hook = std::panic::take_hook();
@@ -74,11 +82,19 @@ fn main() -> Result<()> {
         std::io::stdout(),
         PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES)
     );
-    let result = run(&mut terminal, &repo, session, block, pager);
+    let result = run(&mut terminal, &repo, session, block, pager, wait);
     let _ = execute!(std::io::stdout(), PopKeyboardEnhancementFlags);
     let _ = execute!(std::io::stdout(), DisableBracketedPaste);
     ratatui::restore();
-    result
+    match result? {
+        Some(payload) => {
+            use std::io::Write;
+            print!("{}", payload);
+            let _ = std::io::stdout().flush();
+        }
+        None => {}
+    }
+    Ok(())
 }
 
 fn repo_root(repo: &Path) -> PathBuf {
@@ -136,7 +152,8 @@ fn run(
     session: Option<String>,
     block: Option<String>,
     pager: bool,
-) -> Result<()> {
+    wait: bool,
+) -> Result<Option<String>> {
     let mut app = if pager {
         let mut raw = String::new();
         std::io::Read::read_to_string(&mut std::io::stdin(), &mut raw)?;
@@ -145,6 +162,10 @@ fn run(
     } else {
         app::App::new(repo, session, block)?
     };
+    app.wait_send = wait;
+    if wait {
+        app.status = "waiting for your review: press s to send, then diffnote exits".to_string();
+    }
     crossterm::execute!(std::io::stdout(), crossterm::event::EnableMouseCapture)?;
     while !app.should_quit {
         app.poll_editor();
@@ -174,7 +195,86 @@ fn run(
     }
     app.save_session();
     crossterm::execute!(std::io::stdout(), crossterm::event::DisableMouseCapture)?;
-    Ok(())
+    Ok(app.sent_payload.clone())
+}
+
+fn cli_review(repo: &Path, rest: &[String]) -> Result<()> {
+    use std::io::Write;
+    let root = repo_root(repo);
+    let action = rest.first().map(String::as_str).unwrap_or("list");
+    let json = rest.iter().any(|arg| arg == "--json");
+    let mut store = comments::CommentStore::load(&root);
+    match action {
+        "list" => {
+            let open = store.unresolved();
+            if json {
+                println!(
+                    "{}",
+                    comments::CommentStore::payload_json(&open).unwrap_or_else(|| "[]".to_string())
+                );
+            } else {
+                for comment in &open {
+                    println!(
+                        "#{} [{}] {}:{} {}",
+                        comment.id,
+                        comment.kind.tag(),
+                        comment.path,
+                        comment.label(),
+                        comment.text.lines().next().unwrap_or_default()
+                    );
+                    for reply in &comment.replies {
+                        println!("   reply: {}", reply);
+                    }
+                }
+                if open.is_empty() {
+                    println!("no open review comments");
+                }
+            }
+            let _ = std::io::stdout().flush();
+            Ok(())
+        }
+        "reply" => {
+            let Some(id) = rest.get(1).and_then(|raw| raw.parse::<u64>().ok()) else {
+                eprintln!("usage: diffnote review reply <id> <text>");
+                std::process::exit(2);
+            };
+            let text = rest[2..].join(" ");
+            if text.trim().is_empty() {
+                eprintln!("reply text is empty");
+                std::process::exit(2);
+            }
+            if !store.reply(id, text.trim().to_string()) {
+                eprintln!("no comment with id {}", id);
+                std::process::exit(1);
+            }
+            store.save(&root)?;
+            println!("replied to comment {}", id);
+            Ok(())
+        }
+        "wontfix" | "close" => {
+            let Some(id) = rest.get(1).and_then(|raw| raw.parse::<u64>().ok()) else {
+                eprintln!("usage: diffnote review wontfix <id> [text]");
+                std::process::exit(2);
+            };
+            let note = rest[2..].join(" ");
+            let note = if note.trim().is_empty() {
+                "wontfix".to_string()
+            } else {
+                format!("wontfix: {}", note.trim())
+            };
+            if !store.resolve(id, Some(note)) {
+                eprintln!("no comment with id {}", id);
+                std::process::exit(1);
+            }
+            store.save(&root)?;
+            println!("closed comment {}", id);
+            Ok(())
+        }
+        other => {
+            eprintln!("unknown review action {}: use list, reply, wontfix", other);
+            std::process::exit(2);
+        }
+    }
 }
 
 fn cli_export(repo: &Path, rest: &[String]) -> Result<()> {

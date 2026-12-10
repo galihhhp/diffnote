@@ -58,12 +58,12 @@ Run `?` inside diffnote for the full list. Defaults:
 | Group | Keys |
 | --- | --- |
 | Navigate | `Tab` view, `f`/`F` file, `]`/`[` hunk, `o` jump to file, `/` search, `n`/`N` match, `h`/`l`/`0` pan split view |
-| Review | `c` comment, `m` edit note, `1` focus notes, `x` mark reviewed, `X` next unreviewed, `R` resend, `s` send, `S` target |
-| Git | `g` opens the git command menu, `ga` stage, `gA` stage all, `gu` unstage, `gU` unstage all, `gh` stage hunk, `gd` discard changes to a file (confirmed), `gc` commit, `gr` refresh, `gB` choose base, `gn` rename, `gl` pull, `gp` push, `gP` force-with-lease push, `gz` stash push (asks for a title), `gZ` stash pop (pick from a list) |
+| Review | `c` comment, `C-t` change kind while typing (`issue`/`nit`/`question`), `gC` file-level comment, `m` edit note, `1` focus notes, `Space` pick a note, `gf` filter notes, `x` mark reviewed, `X` next unreviewed, `R` resend, `s` send, `S` target |
+| Git | `g` opens the git command menu, `ga` stage, `gA` stage all, `gu` unstage, `gU` unstage all, `gh` stage hunk, `gd` discard changes to a file (confirmed, backed up), `gD` restore the last discard, `gc` commit, `gr` refresh, `gB` choose base, `gn` rename, `gl` pull, `gp` push, `gP` force-with-lease push, `gz` stash push (asks for a title), `gZ` stash pop (pick from a list), `W` switch worktree |
 | View | `v` split, `b` comments, `w` wrap, `+`/`-` more/less context, `L` commit log, `J`/`K` scroll log diff, `B` inline blame, `K` commit of the cursor line |
 | Tools | `C-p` command palette, `t` new agent tab, `e` editor tab, `E` editor float, `?` help |
 | Select | `V` select lines, then `A` stage selection or `c` range comment |
-| Scope | `g0` everything, `g1` branch vs base, `g4` since last send |
+| Scope | `g0` everything, `g1` branch vs base, `g4` since your last send, `g[`/`g]` step through send rounds |
 
 `C-p` filters every bound key by name, in case you forget one. The mouse works too: the wheel scrolls the diff, the horizontal wheel pans, and a click in the file list selects that file.
 
@@ -73,13 +73,14 @@ Multiline input: `C-j` or `Shift+Enter` for a newline, `Enter` to commit, `C-u` 
 
 ## Review scopes
 
-Three lenses on the same repo, plus the default that shows everything:
+Four lenses on the same repo, plus the default that shows everything:
 
 | Key | Shows | Underneath |
 | --- | --- | --- |
 | `g0` | everything, as before | staged + unstaged + untracked |
 | `g1` | the whole branch against the fork point | `git diff $(git merge-base <base> HEAD)` |
-| `g4` | only what changed since you last sent comments | `git diff <sent-head>` |
+| `g4` | only what changed since your last send | `git diff <sent-head>` |
+| `g[` `g]` | step back and forward through send rounds | `git diff <round-head>` |
 
 `g1` diffs the **merge base** — the commit where your branch left the base — against the working tree, so it includes commits, staged, and unstaged in one list, tagged `Review`. Work that landed on the base branch after you forked is ignored, the same way a pull request shows it. It does not list untracked files, because `git diff` cannot see them. The header shows `scope <name>` whenever you are not on `g0`.
 
@@ -102,18 +103,21 @@ Commit, `gA`, and `gU` are blocked while conflicts exist, because staging a conf
 
 ## Sending comments and closing the loop
 
-`s` sends every unsent comment. diffnote records the HEAD it was at, so `g4` afterwards shows only what changed since that send — you review the agent's work instead of the whole branch again.
+`s` sends every unsent comment. Pick specific ones first (`p`, then `Space` on each, `s`) when a batch is too big for one pass — a smaller batch is the main reason an agent stops dropping items. diffnote records the HEAD it was at, so `g4` afterwards shows only what changed since that send, and `g[` / `g]` walk back through earlier rounds.
 
 `.diffnote/last-send.json` carries the same batch as JSON with stable ids, for a harness that would rather parse than read markdown. Comments move through `open` → `sent` → `resolved`, and a comment whose anchored line has disappeared is marked **likely fixed** instead of orphan, so you can see what the agent actually addressed.
 
-Two commands let the agent close the loop, and let CI gate on it:
+The agent also reads and writes the same store, so the loop closes without you retyping anything:
 
 ```sh
+diffnote review --json          # open comments with ids, kinds, code
+diffnote review reply 12 "renamed in 4f2a, the rest is unchanged"
+diffnote review wontfix 13 "intentional: this path stays public"
 diffnote resolve 12 --note "renamed the field"
-diffnote check
+diffnote check                  # exits 1 while comments stay open, for CI
 ```
 
-`resolve` marks a comment resolved. `check` lists every open comment and exits 1 if any remain.
+`resolve` and `wontfix` close a comment. `review reply` records the agent's answer next to the comment, and it ships in the next payload as `You replied: ...`, so the round after that carries its own history. `check` lists every open comment and exits 1 if any remain.
 
 ## Terminals without Rex or tmux
 
@@ -169,7 +173,9 @@ The HTML is one self-contained file: colored diff per file with its comments und
 | `notify` | Desktop notification on payload write and agent start |
 | `watch` | Reload the diff when tracked files change, instead of pressing `gr` |
 | `split`, `show_comments` | Default pane visibility; toggled with `v` and `b` |
-| `theme` | `dark` or `light`; the light palette swaps the tints used for changed words and added/removed lines |
+| `ignore` | Glob patterns removed from the file list, e.g. `["*.lock", "dist/**"]`; a pattern without `/` matches the file name only |
+| `on_send` | Shell command run after every send; it gets `DIFFNOTE_PAYLOAD`, `DIFFNOTE_META`, `DIFFNOTE_COUNT`, and `DIFFNOTE_REPO` in the environment |
+| `theme` | One of `dark`, `light`, `catppuccin-mocha`, `catppuccin-latte`, `dracula`, `gruvbox-dark`, `nord`, `solarized-dark`, `solarized-light`, `tokyo-night`; an unknown name warns and keeps the current one |
 | `base_branch` | Branch to compare against; header shows ahead/behind and "up to date"; `p` changes it for the session from a list of local branches |
 
 
