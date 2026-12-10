@@ -67,19 +67,24 @@ pub fn frame(app: &App) -> Option<(&'static str, u16, u16, Vec<(&'static str, &'
             (app.file_matches.len() as u16 + 9).min(30),
             vec![("Enter", "jump"), ("Esc", "cancel")],
         ),
-        Mode::PendingG => (
-            " Git commands ",
-            72,
-            (app.config
-                .keys
-                .values()
-                .filter(|key| key.starts_with('g') && key.len() > 1)
-                .count() as u16
-                / 2
-                + 12)
-                .min(28),
-            vec![("Esc", "cancel")],
-        ),
+        Mode::PendingG => {
+            let mut groups = std::collections::BTreeSet::new();
+            let mut count = 0u16;
+            let mut longest = 0u16;
+            for (action, key) in app.config.keys.iter() {
+                if key.starts_with('g') && key.len() > 1 {
+                    groups.insert(git_group(action));
+                    count += 1;
+                    longest = longest.max(action.chars().count() as u16);
+                }
+            }
+            (
+                " Git commands ",
+                (longest + 8).clamp(18, 40),
+                (count + groups.len() as u16 * 2 + 3).clamp(10, 34),
+                vec![("Esc", "cancel")],
+            )
+        }
         Mode::History => (
             " Commit history ",
             84,
@@ -428,11 +433,8 @@ pub fn body(frame: &mut Frame, ctx: &Ctx) -> Option<Vec<Line<'static>>> {
             lines.push(Line::from(""));
         }
         Mode::PendingG => {
-            lines.push(Line::from(Span::styled(
-                "Git commands",
-                Style::default().fg(t.muted),
-            )));
-            lines.push(Line::from(""));
+            let width = ctx.width().max(28);
+            let inner_width = width.saturating_sub(2);
             let mut entries: Vec<(String, String)> = app
                 .config
                 .keys
@@ -454,32 +456,32 @@ pub fn body(frame: &mut Frame, ctx: &Ctx) -> Option<Vec<Line<'static>>> {
                 }
             }
             for (group, items) in groups.iter() {
+                let title = format!("─ {} ", GIT_GROUPS[*group]);
+                let fill = inner_width.saturating_sub(title.chars().count());
                 lines.push(Line::from(Span::styled(
-                    format!(" {}", GIT_GROUPS[*group]),
-                    Style::default()
-                        .fg(t.dim)
-                        .add_modifier(Modifier::BOLD),
+                    format!("┌{}{}┐", title, "─".repeat(fill)),
+                    Style::default().fg(t.dim),
                 )));
-                let half = items.len().div_ceil(2);
-                for row in 0..half {
-                    let mut spans = Vec::new();
-                    for item in [items.get(row), items.get(row + half)] {
-                        match item {
-                            Some((key, action)) => {
-                                spans.push(Span::styled(
-                                    format!(" {:<3}", key),
-                                    Style::default().fg(accent).add_modifier(Modifier::BOLD),
-                                ));
-                                spans.push(Span::styled(
-                                    format!("{:<17}", action),
-                                    Style::default().fg(t.muted),
-                                ));
-                            }
-                            None => spans.push(Span::raw(" ".repeat(20))),
-                        }
-                    }
-                    lines.push(Line::from(spans));
+                for (key, action) in items.iter() {
+                    let head = format!(" {} ", key);
+                    let cell = inner_width.saturating_sub(head.chars().count());
+                    lines.push(Line::from(vec![
+                        Span::styled("│", Style::default().fg(t.dim)),
+                        Span::styled(
+                            head,
+                            Style::default().fg(accent).add_modifier(Modifier::BOLD),
+                        ),
+                        Span::styled(
+                            format!("{:<width$}", action, width = cell),
+                            Style::default().fg(t.muted),
+                        ),
+                        Span::styled("│", Style::default().fg(t.dim)),
+                    ]));
                 }
+                lines.push(Line::from(Span::styled(
+                    format!("└{}┘", "─".repeat(inner_width)),
+                    Style::default().fg(t.dim),
+                )));
             }
             lines.push(Line::from(""));
         }
