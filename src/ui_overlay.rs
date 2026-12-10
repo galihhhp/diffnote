@@ -107,8 +107,13 @@ pub fn frame(app: &App) -> Option<(&'static str, u16, u16, Vec<(&'static str, &'
         Mode::RenameInput => (
             " Rename branch ",
             64,
-            10,
-            vec![("Enter", "continue"), ("Esc", "cancel")],
+            (app.branch_candidates.len() as u16 + 11).clamp(10, 22),
+            vec![
+                ("Enter", "continue"),
+                ("C-g", "name"),
+                ("1-3", "pick"),
+                ("Esc", "cancel"),
+            ],
         ),
         Mode::Loading => (
             " Working ",
@@ -554,9 +559,26 @@ pub fn body(frame: &mut Frame, ctx: &Ctx) -> Option<Vec<Line<'static>>> {
                 format!("Rename '{}' to:", app.branch_state.current),
                 Style::default().fg(t.muted),
             )));
+            lines.push(Line::from(vec![
+                Span::styled("harness: ", Style::default().fg(t.dim)),
+                Span::styled(
+                    if app.pending_generate.is_some() {
+                        format!("{}  generating...", app.config.generate_harness)
+                    } else {
+                        app.config.generate_harness.clone()
+                    },
+                    Style::default().fg(accent),
+                ),
+            ]));
             lines.push(Line::from(""));
             lines.extend(field_lines(&app.rename_input, field_width, accent, &t));
             lines.push(Line::from(""));
+            for (index, candidate) in app.branch_candidates.iter().enumerate() {
+                lines.push(Line::from(vec![
+                    Span::styled(format!(" {}. ", index + 1), Style::default().fg(accent)),
+                    Span::styled(candidate.clone(), Style::default().fg(t.text)),
+                ]));
+            }
         }
         Mode::Loading => {
             lines.push(Line::from(Span::styled(

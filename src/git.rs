@@ -468,6 +468,64 @@ pub fn rename_branch(repo: &Path, name: &str) -> Result<String> {
     run(repo, &["branch", "-m", name])
 }
 
+pub fn all_changes_diff(repo: &Path) -> Result<String> {
+    let tracked = run(repo, &["diff", "HEAD", "--no-color", "--no-ext-diff"])?;
+    let status = run(repo, &["status", "--porcelain"])?;
+    let untracked: Vec<String> = status
+        .lines()
+        .filter(|line| line.starts_with("?? "))
+        .map(|line| format!("new file: {}", line[3..].trim()))
+        .collect();
+    Ok(format!("{}{}", tracked, untracked.join("\n")))
+}
+
+pub fn is_valid_branch_name(name: &str) -> bool {
+    if name.is_empty() || name.chars().count() > 60 {
+        return false;
+    }
+    if name.chars().any(|c| c.is_control() || " ~^:?*[\\".contains(c)) {
+        return false;
+    }
+    if name.contains("..") || name.contains("//") || name.contains("@{") {
+        return false;
+    }
+    if name.starts_with('-') || name.starts_with('.') || name.starts_with('/') {
+        return false;
+    }
+    if name.ends_with('.') || name.ends_with('/') || name.ends_with(".lock") {
+        return false;
+    }
+    true
+}
+
+fn looks_like_branch(token: &str) -> bool {
+    let Some((kind, _)) = token.split_once('/') else {
+        return false;
+    };
+    COMMIT_TYPES.contains(&kind)
+}
+
+pub fn parse_branch_candidates(text: &str) -> Vec<String> {
+    let mut names: Vec<String> = Vec::new();
+    for line in text.lines() {
+        let cleaned = clean_line(line);
+        for part in cleaned.split(',') {
+            let token = part
+                .split_whitespace()
+                .next()
+                .unwrap_or("")
+                .trim_matches(['`', '"', '\'', ':', '.', ',', ';']);
+            if looks_like_branch(token)
+                && is_valid_branch_name(token)
+                && !names.iter().any(|name| name == token)
+            {
+                names.push(token.to_string());
+            }
+        }
+    }
+    names.into_iter().take(3).collect()
+}
+
 pub fn pull_branch(repo: &Path) -> Result<String> {
     let output = no_prompt(Command::new("git"))
         .args(["pull"])
@@ -1087,9 +1145,25 @@ pub fn parse_candidates(text: &str) -> Vec<String> {
 mod tests {
     use super::{
         age_label, augment_path, blame_line, commit_file_diff, commit_files, commit_summary,
-        conflict_count, current_op, diff_text, discard_file, merge_base, parse_candidates,
+        conflict_count, current_op, diff_text, discard_file, is_valid_branch_name, merge_base,
+        parse_branch_candidates, parse_candidates,
         push_branch, run, snapshot, snapshot_branch, stage_patch, worktree_line, Op, Section,
     };
+
+    #[test]
+    fn branch_candidates_reject_invalid_refs() {
+        let text = "1. feat/branch-names\nfix nav\n../x\nfeat/branch-names\n";
+        assert_eq!(
+            parse_branch_candidates(text),
+            vec!["feat/branch-names".to_string()]
+        );
+        assert!(is_valid_branch_name("feat/branch-names"));
+        assert!(!is_valid_branch_name("feat x"));
+        assert!(!is_valid_branch_name("../x"));
+        assert!(!is_valid_branch_name("main.lock"));
+        assert!(!is_valid_branch_name("-x"));
+        assert!(!is_valid_branch_name("a..b"));
+    }
     use std::path::Path;
     use std::process::Command;
 

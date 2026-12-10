@@ -131,6 +131,9 @@ pub struct App {
     pub pending_job: Option<(String, std::sync::mpsc::Receiver<Result<String>>)>,
     pub pending_generate: Option<std::sync::mpsc::Receiver<Result<String>>>,
     pub commit_candidates: Vec<String>,
+    pub branch_candidates: Vec<String>,
+    pub generate_branch: bool,
+    pub branch_source_staged: bool,
     pub outside_repo: bool,
     pub visual_anchor: Option<usize>,
     pub tokens: HashMap<String, Vec<Vec<Token>>>,
@@ -233,6 +236,9 @@ impl App {
             pending_job: None,
             pending_generate: None,
             commit_candidates: Vec::new(),
+            branch_candidates: Vec::new(),
+            generate_branch: false,
+            branch_source_staged: true,
             config,
             snapshot: Snapshot {
                 files: Vec::new(),
@@ -501,6 +507,14 @@ impl App {
             let label = format!("commit message with {}", harness);
             if self.palette_query.is_empty() || subsequence(&self.palette_query, &label) {
                 items.push(label);
+            }
+        }
+        for label in [
+            "rename branch from staged",
+            "rename branch from all changes",
+        ] {
+            if self.palette_query.is_empty() || subsequence(&self.palette_query, label) {
+                items.push(label.to_string());
             }
         }
         items.sort();
@@ -862,7 +876,46 @@ impl App {
             let _ = sender.send(git::generate(&repo, &command, &prompt));
         });
         self.pending_generate = Some(receiver);
+        self.generate_branch = false;
 
+    }
+
+    pub(crate) fn generate_branch_names(&mut self, from_staged: bool) {
+        let Some(command) = harness_command(
+            &self.config.generate_harness,
+            &self.config.generate_command,
+        ) else {
+            self.status = format!("unknown generate_harness: {}", self.config.generate_harness);
+            return;
+        };
+        let diff = if from_staged {
+            git::staged_diff(&self.repo)
+        } else {
+            git::all_changes_diff(&self.repo)
+        }
+        .unwrap_or_default();
+        if diff.trim().is_empty() {
+            self.status = if from_staged {
+                "stage something first".to_string()
+            } else {
+                "no changes to describe".to_string()
+            };
+            return;
+        }
+        let subjects = git::recent_subjects(&self.repo, 10).unwrap_or_default();
+        let prompt = format!(
+            "Name the git branch that holds the work below.\n\nOutput exactly 3 branch names, one per line, nothing else.\n\nRules:\n- Format: type/kebab-case-topic, lowercase, no spaces.\n- Types: feat, fix, docs, style, refactor, test, chore, perf, ci, build\n- Max 50 chars. No numbering, no quotes, no backticks, no code fences.\n- Name the work, not the person. Reuse the vocabulary of the recent subjects below.\n\nRecent subjects:\n{}\n\nChanges:\n{}",
+            subjects,
+            diff.chars().take(8000).collect::<String>()
+        );
+        let repo = self.repo.clone();
+        let (sender, receiver) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = sender.send(git::generate(&repo, &command, &prompt));
+        });
+        self.pending_generate = Some(receiver);
+        self.generate_branch = true;
+        self.status = format!("naming branch with {}", self.config.generate_harness);
     }
 
     pub(crate) fn poll_generate(&mut self) {
@@ -871,12 +924,21 @@ impl App {
         };
         match receiver.try_recv() {
             Ok(Ok(text)) => {
-                self.commit_candidates = git::parse_candidates(&text);
-                self.status = if self.commit_candidates.is_empty() {
-                    "generator returned nothing usable".to_string()
+                if self.generate_branch {
+                    self.branch_candidates = git::parse_branch_candidates(&text);
+                    self.status = if self.branch_candidates.is_empty() {
+                        "generator returned no usable branch names".to_string()
+                    } else {
+                        "1-3 to use, Esc to discard".to_string()
+                    };
                 } else {
-                    "1-3 to use, Esc to discard".to_string()
-                };
+                    self.commit_candidates = git::parse_candidates(&text);
+                    self.status = if self.commit_candidates.is_empty() {
+                        "generator returned nothing usable".to_string()
+                    } else {
+                        "1-3 to use, Esc to discard".to_string()
+                    };
+                }
             }
             Ok(Err(error)) => self.status = format!("generate failed: {}", error),
             Err(std::sync::mpsc::TryRecvError::Empty) => {
@@ -1002,6 +1064,12 @@ impl App {
             self.input.clear();
             self.mode = Mode::CommitInput;
             self.generate_commit_message();
+            return;
+        }
+        if let Some(source) = action.strip_prefix("rename branch from ") {
+            self.branch_source_staged = source == "staged";
+            self.open_rename_input();
+            self.generate_branch_names(self.branch_source_staged);
             return;
         }
         match action {
@@ -1364,6 +1432,7 @@ impl App {
 
     pub(crate) fn open_rename_input(&mut self) {
         self.rename_input.clear();
+        self.branch_candidates.clear();
         self.mode = Mode::RenameInput;
     }
 
@@ -1379,6 +1448,25 @@ impl App {
         if pressed == "C-u" {
             self.rename_input.clear();
             return;
+        }
+        if pressed == "C-g" && self.pending_generate.is_none() {
+            self.generate_branch_names(self.branch_source_staged);
+            return;
+        }
+        if !self.branch_candidates.is_empty() {
+            let picked = match pressed {
+                "1" => Some(0),
+                "2" => Some(1),
+                "3" => Some(2),
+                _ => None,
+            };
+            if let Some(candidate) =
+                picked.and_then(|index| self.branch_candidates.get(index).cloned())
+            {
+                self.rename_input = candidate;
+                self.branch_candidates.clear();
+                return;
+            }
         }
         if pressed == "Enter" || pressed == self.config.key("confirm") {
             let name = self.rename_input.trim().to_string();
