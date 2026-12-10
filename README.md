@@ -15,11 +15,6 @@ Works in any terminal. Agent delivery works through Rex, tmux, a filesystem inbo
 curl --proto '=https' --tlsv1.2 -LsSf https://github.com/galihhhp/diffnote/releases/latest/download/diffnote-installer.sh | sh
 ```
 
-Or with Homebrew:
-
-```sh
-brew install galihhhp/tap/diffnote
-```
 
 Every release ships prebuilt binaries for macOS (Apple Silicon and Intel) and Linux (x86_64 and aarch64), so no Rust toolchain is needed. To build from source instead:
 
