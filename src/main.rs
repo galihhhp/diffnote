@@ -29,6 +29,14 @@ fn main() -> Result<()> {
     let mut session: Option<String> = None;
     let mut block: Option<String> = None;
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if wants_version(&args) {
+        println!("diffnote {}", env!("CARGO_PKG_VERSION"));
+        return Ok(());
+    }
+    if wants_help(&args) {
+        print_usage();
+        return Ok(());
+    }
     let mut pager = false;
     let mut wait = false;
     let mut index = 0;
@@ -298,4 +306,50 @@ fn cli_export(repo: &Path, rest: &[String]) -> Result<()> {
     std::fs::write(&path, html)?;
     println!("{}", path.display());
     Ok(())
+}
+
+fn wants_version(args: &[String]) -> bool {
+    args.iter().any(|arg| arg == "--version" || arg == "-V")
+}
+
+fn wants_help(args: &[String]) -> bool {
+    args.iter().any(|arg| arg == "--help" || arg == "-h")
+}
+
+fn print_usage() {
+    println!(
+        "diffnote {}\n\n\
+Usage:\n  \
+  diffnote                      review the current repo\n  \
+  diffnote --repo PATH          review another repo\n  \
+  diffnote - | --stdin          review a patch piped on stdin\n  \
+  diffnote --wait               open the TUI, print the payload on send, exit\n\n\
+Review comments (for agents):\n  \
+  diffnote review [list [--json]]\n  \
+  diffnote review reply <id> <text>\n  \
+  diffnote review wontfix <id> [text]\n  \
+  diffnote resolve <id> [--note TEXT]\n  \
+  diffnote check                exit 1 while comments are open\n  \
+  diffnote export --format html|json\n\n\
+Keys: press ? inside the TUI.\n\
+Docs: https://github.com/galihhhp/diffnote",
+        env!("CARGO_PKG_VERSION")
+    );
+}
+
+#[cfg(test)]
+mod cli_flag_tests {
+    use super::*;
+
+    #[test]
+    fn version_and_help_flags_are_recognised() {
+        assert!(wants_version(&["--version".to_string()]));
+        assert!(wants_version(&["-V".to_string()]));
+        assert!(!wants_version(&["review".to_string()]));
+        assert!(!wants_version(&[]));
+        assert!(wants_help(&["--help".to_string()]));
+        assert!(wants_help(&["-h".to_string()]));
+        assert!(!wants_help(&["list".to_string()]));
+        assert!(!env!("CARGO_PKG_VERSION").is_empty());
+    }
 }

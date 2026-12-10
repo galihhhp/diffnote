@@ -31,11 +31,27 @@ Requires Rust 1.98+ and `git`. Everything else is optional:
 | Clipboard target | `pbcopy` (macOS), `wl-copy`, `xclip`, or `xsel` |
 | Editor open | `$EDITOR` / `$VISUAL` (default `nvim`) |
 
+## Upgrading
+
+Re-run the installer. It overwrites the binary in place, so nothing else changes.
+
+```sh
+curl --proto '=https' --tlsv1.2 -LsSf https://github.com/galihhhp/diffnote/releases/latest/download/diffnote-installer.sh | sh
+diffnote --version
+```
+
+Up to 0.1.0 the installer wrote to `~/.cargo/bin`; from 0.2.0 it writes to `~/.local/bin`. If you installed an older version, delete the old copy once so it cannot shadow the new one:
+
+```sh
+rm -f ~/.cargo/bin/diffnote
+```
+
 ## Uninstall
 
 ```sh
 pkill -x diffnote             # if it's running
-rm -f ~/.local/bin/diffnote   # curl installer
+rm -f ~/.local/bin/diffnote   # installer, 0.2.0 and later
+rm -f ~/.cargo/bin/diffnote   # installer, 0.1.0 and earlier
 cargo uninstall diffnote      # if installed with cargo install --git
 rm -rf ~/.config/diffnote     # theme, key remaps, agent commands
 ```
