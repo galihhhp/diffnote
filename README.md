@@ -113,6 +113,31 @@ diffnote check
 
 `resolve` marks a comment resolved. `check` lists every open comment and exits 1 if any remain.
 
+## Terminals without Rex or tmux
+
+diffnote does not need a multiplexer. Rex and tmux are the only two targets that can type into a live pane, so outside them the send picker falls back to the delivery backends that work anywhere:
+
+| Target | Needs | What it does |
+| --- | --- | --- |
+| `clipboard` | nothing | Copies the review payload, ready to paste into any chat |
+| `inbox` | `inbox` in `adapters` | Writes a markdown payload to `.diffnote/inbox/` |
+| `headless` | `spawn_command` set | Runs your agent CLI detached, with the payload as a file |
+
+The "new tab" target is offered only inside Rex or tmux, because it needs one of them to open a pane. Everything else is independent of the terminal.
+
+For a plain terminal, the useful setup is a headless command. Set it once and it appears in the send picker as `headless: <command>`:
+
+```toml
+spawn_command = 'claude -p "$(cat {file})"'
+notify = true
+```
+
+`{file}` expands to the shell-quoted absolute path of the saved payload, the same placeholder `[templates]` uses. The command runs detached with stdout and stderr captured to `.diffnote/out/<stamp>.log`, so a long agent run does not block the review. `notify` raises a desktop notification when a payload is written or an agent starts, using `osascript` on macOS and `notify-send` elsewhere; it is silent when neither exists.
+
+`watch` keeps the diff current while an agent edits files. diffnote fingerprints `.git/index`, `.git/HEAD` and the files under review on every idle tick, and reloads when any of them change. It only does this in the normal review mode, so it never interrupts a comment you are typing. New untracked files that appeared after the last load are not seen until the next manual `gr`.
+
+For a non-interactive pipeline there is still `diffnote -`, which reads a diff from stdin and renders it in the pager instead of scanning a repository.
+
 ## Export
 
 ```sh
@@ -154,6 +179,9 @@ claude = 'claude "Please address the review comments in {file}"'
 | `send_mode` | `submit` presses Enter, `queue` only pastes |
 | `clipboard_command` | Any program reading stdin; auto-detected across macOS/Wayland/X11 |
 | `editor_command` | Overridden by `$DIFFNOTE_NVIM`, then `$VISUAL`, then `$EDITOR` |
+| `spawn_command` | Headless agent command with a `{file}` placeholder; empty disables the target |
+| `notify` | Desktop notification on payload write and agent start |
+| `watch` | Reload the diff when tracked files change, instead of pressing `gr` |
 | `split`, `show_comments` | Default pane visibility; toggled with `v` and `b` |
 | `theme` | `dark` or `light`; the light palette swaps the tints used for changed words and added/removed lines |
 | `base_branch` | Branch to compare against; header shows ahead/behind and "up to date"; `p` changes it for the session from a list of local branches |

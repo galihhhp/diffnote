@@ -15,25 +15,31 @@ fi
 
 cargo build --release
 
-stale=0
+sources=(src Cargo.toml Cargo.lock build.rs rust-toolchain.toml .cargo)
+
 found=0
+failed=0
 
 while IFS= read -r bin; do
   [ -n "$bin" ] || continue
   found=1
-  newer=$(find src Cargo.toml Cargo.lock build.rs rust-toolchain.toml .cargo -newer "$bin" -print -quit 2>/dev/null || true)
+  newer=$(find "${sources[@]}" -newer "$bin" -print -quit 2>/dev/null || true)
   if [ -z "$newer" ]; then
-    echo "ok: $bin is newer than every source file"
+    echo "ok: $bin is current"
     continue
   fi
-  echo "built ok, stale install: $bin" >&2
-  echo "  older than: $newer" >&2
-  case "$bin" in
-    */bin/*) echo "  fix: cargo install --path . --root ${bin%/bin/*} --force" >&2 ;;
-    *) echo "  fix: reinstall however $bin got there" >&2 ;;
-  esac
-  stale=1
+  if install -m 755 target/release/diffnote "$bin" 2>/dev/null; then
+    echo "installed: $bin"
+  elif cargo install --path . --root "$(dirname "$(dirname "$bin")")" --force >/dev/null 2>&1; then
+    echo "installed with cargo: $bin"
+  else
+    echo "cannot install $bin" >&2
+    failed=1
+  fi
 done < <(which -a diffnote 2>/dev/null || true)
 
-[ "$found" = 1 ] || echo "note: diffnote is not on PATH"
-[ "$stale" = 0 ] || exit 2
+if [ "$found" = 0 ]; then
+  echo "note: diffnote is not on PATH; target/release/diffnote is ready"
+fi
+
+[ "$failed" = 0 ] || exit 2

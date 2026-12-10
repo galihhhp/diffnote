@@ -97,6 +97,7 @@ pub struct App {
     pub status: String,
     pub tree_token: String,
     pub last_tree_check: std::time::Instant,
+    pub watch_stamp: Option<u64>,
     pub split: bool,
     pub show_comments: bool,
     pub should_quit: bool,
@@ -181,6 +182,10 @@ fn key_to_string(key: KeyEvent) -> String {
 }
 
 impl App {
+    pub fn theme(&self) -> crate::theme::Theme {
+        crate::theme::Theme::new(self.config.light)
+    }
+
     pub fn new(repo: &Path, session: Option<String>, block: Option<String>) -> Result<App> {
         let root = git::root_in(repo).unwrap_or_else(|_| repo.to_path_buf());
         let comments = CommentStore::load(&root);
@@ -221,6 +226,7 @@ impl App {
             status: String::new(),
             tree_token: String::new(),
             last_tree_check: std::time::Instant::now(),
+            watch_stamp: None,
             split,
             show_comments,
             should_quit: false,
@@ -279,6 +285,7 @@ impl App {
             &app.config.adapters,
             &app.config.agents,
             &app.config.new_tab_agent,
+            &app.config.spawn_command,
         );
         if let (Some(session), Some(block)) = (session, block) {
             app.status = format!("paired with Rex block {}", block);
@@ -941,12 +948,14 @@ impl App {
                 &self.config.adapters,
                 &self.config.agents,
                 &self.config.new_tab_agent,
+                &self.config.spawn_command,
             );
                 self.pending_send = false;
                 self.selected_target = 0;
                 self.mode = Mode::TargetPicker;
             }
             "copy" => self.copy_payload(),
+            "yank_hunk" => self.yank_hunk(),
             "refresh" => self.queue(PendingCommand::Refresh, "refreshing files"),
             "stage" => self.stage(false),
             "stage_all" => self.stage_all(),
@@ -1261,6 +1270,43 @@ impl App {
             }
     }
 
+
+    pub fn poll_watch(&mut self) {
+        if !self.config.watch || self.pager || self.outside_repo || self.mode != Mode::Normal {
+            return;
+        }
+        let stamp = self.watch_fingerprint();
+        let previous = self.watch_stamp;
+        self.watch_stamp = Some(stamp);
+        if previous.is_none() || previous == Some(stamp) {
+            return;
+        }
+        let _ = self.refresh();
+        self.status = "reloaded on file change".to_string();
+    }
+
+    fn watch_fingerprint(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        let mut paths = vec![self.repo.join(".git/index"), self.repo.join(".git/HEAD")];
+        paths.extend(self.snapshot.files.iter().map(|file| self.repo.join(&file.path)));
+        for path in paths {
+            match std::fs::metadata(&path) {
+                Ok(meta) => {
+                    meta.len().hash(&mut hasher);
+                    let changed = meta
+                        .modified()
+                        .ok()
+                        .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+                        .map(|duration| duration.as_nanos())
+                        .unwrap_or(0);
+                    changed.hash(&mut hasher);
+                }
+                Err(_) => 0u8.hash(&mut hasher),
+            }
+        }
+        hasher.finish()
+    }
 
     pub fn poll_tree(&mut self) {
         if self.mode != Mode::Normal || self.pager {
@@ -1610,6 +1656,17 @@ mod tests {
             .status()
             .unwrap();
         path
+    }
+
+    #[test]
+    fn watch_fingerprint_tracks_file_changes() {
+        let repo = scratch("watch");
+        let app = App::new_pager(&repo, String::new()).unwrap();
+        let first = app.watch_fingerprint();
+        std::fs::write(repo.join(".git/index"), b"two-longer-content").unwrap();
+        let second = app.watch_fingerprint();
+        assert_ne!(first, second);
+        let _ = std::fs::remove_dir_all(&repo);
     }
 
     #[test]

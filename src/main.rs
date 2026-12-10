@@ -8,6 +8,7 @@ mod export;
 mod git;
 mod highlight;
 mod session;
+mod theme;
 mod transport;
 mod ui;
 mod ui_overlay;
@@ -156,6 +157,7 @@ fn run(
         app.poll_editor();
         app.poll_tree();
         app.poll_blame();
+        app.poll_watch();
         terminal.draw(|frame| ui::draw(frame, &app))?;
         if app.mode == app::Mode::Loading {
             app.execute_pending();

@@ -49,6 +49,7 @@ pub enum Target {
     Rex { session: String, block: String },
     Tmux { pane: String },
     NewTab,
+    Spawn,
     Inbox,
     Clipboard,
 }
@@ -59,6 +60,7 @@ impl Target {
             Target::Rex { .. } => "rex".to_string(),
             Target::Tmux { pane } => format!("tmux {}", pane),
             Target::NewTab => "new tab".to_string(),
+            Target::Spawn => "headless".to_string(),
             Target::Inbox => "inbox".to_string(),
             Target::Clipboard => "clipboard".to_string(),
         }
@@ -69,6 +71,7 @@ impl Target {
             Target::Rex { session, block } => format!("rex\t{}\t{}", session, block),
             Target::Tmux { pane } => format!("tmux\t{}", pane),
             Target::NewTab => "newtab".to_string(),
+            Target::Spawn => "spawn".to_string(),
             Target::Inbox => "inbox".to_string(),
             Target::Clipboard => "clipboard".to_string(),
         }
@@ -86,6 +89,7 @@ impl Target {
                 pane: parts.next()?.to_string(),
             }),
             "newtab" => Some(Target::NewTab),
+            "spawn" => Some(Target::Spawn),
             "inbox" => Some(Target::Inbox),
             "clipboard" => Some(Target::Clipboard),
             _ => None,
@@ -298,6 +302,7 @@ pub fn candidates(
     adapters: &[String],
     agents: &[String],
     agent_name: &str,
+    spawn_command: &str,
 ) -> Vec<Candidate> {
     let mut found = Vec::new();
     if adapters.iter().any(|name| name == "rex") && in_rex() {
@@ -312,6 +317,13 @@ pub fn candidates(
             label: format!("New tab: {} with these comments", agent_name),
             active: false,
             target: Target::NewTab,
+        });
+    }
+    if !spawn_command.trim().is_empty() {
+        found.push(Candidate {
+            label: format!("headless: {}", spawn_command),
+            active: false,
+            target: Target::Spawn,
         });
     }
     if adapters.iter().any(|name| name == "inbox") {
@@ -343,6 +355,56 @@ fn rex_write(session: &str, block: &str, data: &str) -> Result<()> {
 
 fn lua_string(value: &str) -> String {
     serde_json::to_string(value).unwrap_or_else(|_| "\"\"".to_string())
+}
+
+fn spawn_headless(
+    repo: &Path,
+    payload: &str,
+    config: &crate::config::Config,
+) -> Result<String> {
+    if config.spawn_command.trim().is_empty() {
+        return Err(anyhow!("spawn_command is not set in config"));
+    }
+    let file = inbox_file(repo, payload)?;
+    let command = render_template(&config.spawn_command, &file);
+    let out = repo.join(".diffnote/out");
+    std::fs::create_dir_all(&out)?;
+    crate::git::ensure_excluded(repo);
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_millis())
+        .unwrap_or(0);
+    let log_path = out.join(format!("{}.log", stamp));
+    let log = std::fs::File::create(&log_path)?;
+    let log_err = log.try_clone()?;
+    Command::new("sh")
+        .args(["-c", &command])
+        .current_dir(repo)
+        .stdin(Stdio::null())
+        .stdout(Stdio::from(log))
+        .stderr(Stdio::from(log_err))
+        .spawn()?;
+    if config.notify {
+        notify("diffnote", &format!("started: {}", command));
+    }
+    Ok(format!("started headless (log {})", log_path.display()))
+}
+
+fn apple_quote(text: &str) -> String {
+    format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\""))
+}
+
+fn notify(title: &str, body: &str) {
+    if cfg!(target_os = "macos") && which("osascript") {
+        let script = format!(
+            "display notification {} with title {}",
+            apple_quote(body),
+            apple_quote(title)
+        );
+        let _ = Command::new("osascript").args(["-e", &script]).status();
+    } else if which("notify-send") {
+        let _ = Command::new("notify-send").args([title, body]).status();
+    }
 }
 
 fn inbox_file(repo: &Path, payload: &str) -> Result<std::path::PathBuf> {
@@ -596,6 +658,7 @@ pub fn send(
             }
             Ok(format!("sent to tmux pane {}", pane))
         }
+        Target::Spawn => spawn_headless(repo, payload, config),
         Target::NewTab => spawn_new_tab(
             repo,
             payload,
@@ -604,6 +667,9 @@ pub fn send(
         ),
         Target::Inbox => {
             let path = inbox_file(repo, payload)?;
+            if config.notify {
+                notify("diffnote", &format!("wrote {}", path.display()));
+            }
             Ok(format!("wrote {}", path.display()))
         }
         Target::Clipboard => {
@@ -614,7 +680,21 @@ pub fn send(
 
 #[cfg(test)]
 mod tests {
-    use super::render_template;
+    use super::{render_template, Target};
+
+    #[test]
+    fn every_target_round_trips_through_encode() {
+        let targets = [
+            Target::NewTab,
+            Target::Spawn,
+            Target::Inbox,
+            Target::Clipboard,
+        ];
+        for target in targets {
+            let decoded = Target::decode(&target.encode()).unwrap();
+            assert_eq!(decoded.encode(), target.encode());
+        }
+    }
 
     #[test]
     fn template_expands_file_placeholder() {

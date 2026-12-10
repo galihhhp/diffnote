@@ -1,7 +1,7 @@
 use crate::app::*;
 use crate::comments::{CommentStore, Draft, Side};
 use crate::config::SendMode;
-use crate::diff::{DiffDoc, LineKind};
+use crate::diff::{patch_for_selection, DiffDoc, LineKind};
 use crate::git::{self, Section};
 use crate::transport::{self, Target};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -200,6 +200,7 @@ impl App {
                 &self.config.adapters,
                 &self.config.agents,
                 &self.config.new_tab_agent,
+                &self.config.spawn_command,
             );
         if self.candidates.is_empty() {
             self.status = "no agent detected; copy with y".to_string();
@@ -255,6 +256,29 @@ impl App {
                 self.status = message;
             }
             Err(error) => self.status = format!("new tab failed: {}", error),
+        }
+    }
+
+    pub(crate) fn yank_hunk(&mut self) {
+        let found = self.current_doc().and_then(|doc| {
+            let index = doc.lines.get(self.cursor)?.hunk;
+            let hunk = doc.hunks.get(index)?;
+            patch_for_selection(doc, hunk.start, hunk.end)
+                .map(|patch| (patch, format!("{} {}", doc.path, hunk.header)))
+        });
+        let Some((patch, label)) = found else {
+            self.status = "no hunk under cursor".to_string();
+            return;
+        };
+        match transport::send(
+            &Target::Clipboard,
+            &patch,
+            SendMode::Queue,
+            &self.repo,
+            &self.config,
+        ) {
+            Ok(_) => self.status = format!("yanked hunk {}", label),
+            Err(error) => self.status = error.to_string(),
         }
     }
 

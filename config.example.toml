@@ -5,6 +5,9 @@ adapters = ["rex", "tmux", "inbox", "clipboard"]
 agents = ["pi", "claude"]
 
 new_tab_agent = "pi"
+spawn_command = ''
+notify = true
+watch = true
 clipboard_command = "pbcopy"
 editor_command = "nvim"
 base_branch = "main"

@@ -136,6 +136,7 @@ pub fn frame(app: &App) -> Option<(&'static str, u16, u16, Vec<(&'static str, &'
 
 pub fn body(frame: &mut Frame, ctx: &Ctx) -> Option<Vec<Line<'static>>> {
     let app = ctx.app;
+    let t = app.theme();
     let accent = ctx.accent;
     let height = ctx.height;
     let field_width = ctx.width();
@@ -145,7 +146,7 @@ pub fn body(frame: &mut Frame, ctx: &Ctx) -> Option<Vec<Line<'static>>> {
             lines.push(Line::from(Span::styled(
                 format!("> {}", app.palette_query),
                 Style::default()
-                    .fg(Color::White)
+                    .fg(t.text)
                     .add_modifier(Modifier::BOLD),
             )));
             lines.push(Line::from(""));
@@ -157,26 +158,26 @@ pub fn body(frame: &mut Frame, ctx: &Ctx) -> Option<Vec<Line<'static>>> {
                 lines.push(Line::from(vec![
                     Span::styled(
                         if selected { "▸ " } else { "  " },
-                        Style::default().fg(Color::LightCyan),
+                        Style::default().fg(t.accent),
                     ),
                     Span::styled(
                         format!("{:<26}", action),
                         if selected {
                             Style::default()
-                                .fg(Color::White)
+                                .fg(t.text)
                                 .add_modifier(Modifier::BOLD)
                         } else {
-                            Style::default().fg(Color::Gray)
+                            Style::default().fg(t.muted)
                         },
                     ),
-                    Span::styled(action_key(app, action), Style::default().fg(Color::DarkGray)),
+                    Span::styled(action_key(app, action), Style::default().fg(t.dim)),
                 ]));
             }
         }
         Mode::StashTitle => {
             lines.push(Line::from(Span::styled(
                 "Stash the working tree (including untracked) under this title.",
-                Style::default().fg(Color::Gray),
+                Style::default().fg(t.muted),
             )));
             lines.push(Line::from(""));
             lines.push(Line::from(vec![
@@ -191,13 +192,13 @@ pub fn body(frame: &mut Frame, ctx: &Ctx) -> Option<Vec<Line<'static>>> {
                 } else {
                     ""
                 },
-                Style::default().fg(Color::DarkGray),
+                Style::default().fg(t.dim),
             )));
         }
         Mode::StashPicker => {
             lines.push(Line::from(Span::styled(
                 "Choose a stash to pop into the working tree.",
-                Style::default().fg(Color::Gray),
+                Style::default().fg(t.muted),
             )));
             lines.push(Line::from(""));
             for (index, (reference, message)) in app.stashes.iter().enumerate() {
@@ -205,18 +206,18 @@ pub fn body(frame: &mut Frame, ctx: &Ctx) -> Option<Vec<Line<'static>>> {
                 lines.push(Line::from(vec![
                     Span::styled(
                         if selected { "▸ " } else { "  " },
-                        Style::default().fg(if selected { accent } else { Color::DarkGray }),
+                        Style::default().fg(if selected { accent } else { t.dim }),
                     ),
                     Span::styled(
                         format!("{:<10}", reference),
-                        Style::default().fg(Color::Cyan),
+                        Style::default().fg(t.accent),
                     ),
                     Span::styled(
                         message.clone(),
                         if selected {
-                            Style::default().fg(Color::White).add_modifier(Modifier::BOLD)
+                            Style::default().fg(t.text).add_modifier(Modifier::BOLD)
                         } else {
-                            Style::default().fg(Color::Gray)
+                            Style::default().fg(t.muted)
                         },
                     ),
                 ]));
@@ -234,16 +235,16 @@ pub fn body(frame: &mut Frame, ctx: &Ctx) -> Option<Vec<Line<'static>>> {
             };
             lines.push(Line::from(Span::styled(
                 label,
-                Style::default().fg(Color::Gray),
+                Style::default().fg(t.muted),
             )));
             lines.push(Line::from(""));
-            lines.extend(field_lines(&app.input, field_width, accent));
+            lines.extend(field_lines(&app.input, field_width, accent, &t));
             lines.push(Line::from(""));
             lines.push(Line::from(vec![
-                Span::styled("·", Style::default().fg(Color::DarkGray)),
+                Span::styled("·", Style::default().fg(t.dim)),
                 Span::styled(
                     format!(" {} chars", app.input.chars().count()),
-                    Style::default().fg(Color::DarkGray),
+                    Style::default().fg(t.dim),
                 ),
             ]));
         }
@@ -255,9 +256,9 @@ pub fn body(frame: &mut Frame, ctx: &Ctx) -> Option<Vec<Line<'static>>> {
                     .as_deref()
                     .is_some_and(|action| action.starts_with("discard:"))
             {
-                Color::Red
+                t.danger
             } else {
-                Color::Yellow
+                t.warn
             };
             lines.push(Line::from(Span::styled(
                 head,
@@ -266,7 +267,7 @@ pub fn body(frame: &mut Frame, ctx: &Ctx) -> Option<Vec<Line<'static>>> {
             lines.push(Line::from(""));
             lines.push(Line::from(Span::styled(
                 sub,
-                Style::default().fg(Color::Gray),
+                Style::default().fg(t.muted),
             )));
             lines.push(Line::from(""));
         }
@@ -278,7 +279,7 @@ pub fn body(frame: &mut Frame, ctx: &Ctx) -> Option<Vec<Line<'static>>> {
             };
             lines.push(Line::from(Span::styled(
                 hint,
-                Style::default().fg(Color::Gray),
+                Style::default().fg(t.muted),
             )));
             lines.push(Line::from(""));
             for (index, candidate) in app.candidates.iter().enumerate() {
@@ -287,12 +288,12 @@ pub fn body(frame: &mut Frame, ctx: &Ctx) -> Option<Vec<Line<'static>>> {
                 let marker_style = if selected {
                     Style::default().fg(accent).add_modifier(Modifier::BOLD)
                 } else {
-                    Style::default().fg(Color::DarkGray)
+                    Style::default().fg(t.dim)
                 };
                 let label_style = if selected {
-                    Style::default().fg(Color::White).add_modifier(Modifier::BOLD)
+                    Style::default().fg(t.text).add_modifier(Modifier::BOLD)
                 } else {
-                    Style::default().fg(Color::Gray)
+                    Style::default().fg(t.muted)
                 };
                 let mut spans = vec![
                     Span::styled(marker, marker_style),
@@ -302,7 +303,7 @@ pub fn body(frame: &mut Frame, ctx: &Ctx) -> Option<Vec<Line<'static>>> {
                 if candidate.active {
                     spans.push(Span::styled(
                         "  active",
-                        Style::default().fg(Color::Green),
+                        Style::default().fg(t.ok),
                     ));
                 }
                 lines.push(Line::from(spans));
@@ -330,7 +331,7 @@ pub fn body(frame: &mut Frame, ctx: &Ctx) -> Option<Vec<Line<'static>>> {
                     ));
                     spans.push(Span::styled(
                         format!("  {:<22}", action),
-                        Style::default().fg(Color::Gray),
+                        Style::default().fg(t.muted),
                     ));
                 }
                 lines.push(Line::from(spans));
@@ -344,10 +345,10 @@ pub fn body(frame: &mut Frame, ctx: &Ctx) -> Option<Vec<Line<'static>>> {
                     app.file_matches.len(),
                     app.snapshot.files.len()
                 ),
-                Style::default().fg(Color::Gray),
+                Style::default().fg(t.muted),
             )));
             lines.push(Line::from(""));
-            lines.extend(field_lines(&app.file_query, field_width, accent));
+            lines.extend(field_lines(&app.file_query, field_width, accent, &t));
             lines.push(Line::from(""));
             let visible = (height as usize).saturating_sub(9).min(app.file_matches.len());
             let start = app
@@ -363,23 +364,23 @@ pub fn body(frame: &mut Frame, ctx: &Ctx) -> Option<Vec<Line<'static>>> {
                         if selected {
                             Style::default().fg(accent).add_modifier(Modifier::BOLD)
                         } else {
-                            Style::default().fg(Color::DarkGray)
+                            Style::default().fg(t.dim)
                         },
                     ),
                     Span::raw(" "),
                     Span::styled(
                         entry.section.title(),
-                        Style::default().fg(section_color(entry.section)),
+                        Style::default().fg(section_color(entry.section, &t)),
                     ),
                     Span::raw(" "),
                     Span::styled(
                         entry.path.clone(),
                         if selected {
                             Style::default()
-                                .fg(Color::White)
+                                .fg(t.text)
                                 .add_modifier(Modifier::BOLD)
                         } else {
-                            Style::default().fg(Color::Gray)
+                            Style::default().fg(t.muted)
                         },
                     ),
                 ]));
@@ -389,7 +390,7 @@ pub fn body(frame: &mut Frame, ctx: &Ctx) -> Option<Vec<Line<'static>>> {
         Mode::PendingG => {
             lines.push(Line::from(Span::styled(
                 "Git commands",
-                Style::default().fg(Color::Gray),
+                Style::default().fg(t.muted),
             )));
             lines.push(Line::from(""));
             let mut entries: Vec<(String, String)> = app
@@ -416,7 +417,7 @@ pub fn body(frame: &mut Frame, ctx: &Ctx) -> Option<Vec<Line<'static>>> {
                 lines.push(Line::from(Span::styled(
                     format!(" {}", GIT_GROUPS[*group]),
                     Style::default()
-                        .fg(Color::DarkGray)
+                        .fg(t.dim)
                         .add_modifier(Modifier::BOLD),
                 )));
                 let half = items.len().div_ceil(2);
@@ -431,7 +432,7 @@ pub fn body(frame: &mut Frame, ctx: &Ctx) -> Option<Vec<Line<'static>>> {
                                 ));
                                 spans.push(Span::styled(
                                     format!("{:<17}", action),
-                                    Style::default().fg(Color::Gray),
+                                    Style::default().fg(t.muted),
                                 ));
                             }
                             None => spans.push(Span::raw(" ".repeat(20))),
@@ -449,16 +450,16 @@ pub fn body(frame: &mut Frame, ctx: &Ctx) -> Option<Vec<Line<'static>>> {
         Mode::DiffSearch => {
             lines.push(Line::from(Span::styled(
                 format!("{} match(es)", app.search_hits.len()),
-                Style::default().fg(Color::Gray),
+                Style::default().fg(t.muted),
             )));
             lines.push(Line::from(""));
-            lines.extend(field_lines(&app.search_query, field_width, accent));
+            lines.extend(field_lines(&app.search_query, field_width, accent, &t));
             lines.push(Line::from(""));
         }
         Mode::CommandOutput => {
             lines.push(Line::from(Span::styled(
                 app.command_title.clone(),
-                Style::default().fg(Color::LightBlue),
+                Style::default().fg(t.accent),
             )));
             lines.push(Line::from(""));
             let body = if app.command_output.trim().is_empty() {
@@ -469,14 +470,14 @@ pub fn body(frame: &mut Frame, ctx: &Ctx) -> Option<Vec<Line<'static>>> {
             for text in body.lines() {
                 lines.push(Line::from(Span::styled(
                     text.to_string(),
-                    Style::default().fg(Color::Gray),
+                    Style::default().fg(t.muted),
                 )));
             }
         }
         Mode::BasePicker => {
             lines.push(Line::from(Span::styled(
                 format!("Comparing against '{}'", app.config.base_branch),
-                Style::default().fg(Color::Gray),
+                Style::default().fg(t.muted),
             )));
             lines.push(Line::from(""));
             let visible = (height as usize).saturating_sub(7).min(app.base_branches.len()).max(1);
@@ -490,7 +491,7 @@ pub fn body(frame: &mut Frame, ctx: &Ctx) -> Option<Vec<Line<'static>>> {
                         if selected {
                             Style::default().fg(accent)
                         } else {
-                            Style::default().fg(Color::DarkGray)
+                            Style::default().fg(t.dim)
                         },
                     ),
                     Span::raw(" "),
@@ -498,14 +499,14 @@ pub fn body(frame: &mut Frame, ctx: &Ctx) -> Option<Vec<Line<'static>>> {
                         name.clone(),
                         if selected {
                             Style::default()
-                                .fg(Color::White)
+                                .fg(t.text)
                                 .add_modifier(Modifier::BOLD)
                         } else {
-                            Style::default().fg(Color::Gray)
+                            Style::default().fg(t.muted)
                         },
                     ),
                     if name == &app.config.base_branch {
-                        Span::styled("  current", Style::default().fg(Color::Green))
+                        Span::styled("  current", Style::default().fg(t.ok))
                     } else {
                         Span::raw("")
                     },
@@ -516,21 +517,21 @@ pub fn body(frame: &mut Frame, ctx: &Ctx) -> Option<Vec<Line<'static>>> {
         Mode::RenameInput => {
             lines.push(Line::from(Span::styled(
                 format!("Rename '{}' to:", app.branch_state.current),
-                Style::default().fg(Color::Gray),
+                Style::default().fg(t.muted),
             )));
             lines.push(Line::from(""));
-            lines.extend(field_lines(&app.rename_input, field_width, accent));
+            lines.extend(field_lines(&app.rename_input, field_width, accent, &t));
             lines.push(Line::from(""));
         }
         Mode::Loading => {
             lines.push(Line::from(Span::styled(
                 "Running git command, please wait...",
-                Style::default().fg(Color::LightGreen).add_modifier(Modifier::BOLD),
+                Style::default().fg(t.ok).add_modifier(Modifier::BOLD),
             )));
             lines.push(Line::from(""));
             lines.push(Line::from(Span::styled(
                 app.loading_label.clone(),
-                Style::default().fg(Color::Gray),
+                Style::default().fg(t.muted),
             )));
             lines.push(Line::from(""));
         }
@@ -581,6 +582,7 @@ fn confirm_copy(app: &App) -> (String, String) {
 
 fn render_history(frame: &mut Frame, ctx: &Ctx) {
     let app = ctx.app;
+    let t = app.theme();
     let accent = ctx.accent;
     let rows = Layout::default()
         .direction(Direction::Vertical)
@@ -597,14 +599,14 @@ fn render_history(frame: &mut Frame, ctx: &Ctx) {
     for (index, entry) in app.history.iter().enumerate() {
         if entry.date != last_date {
             list_lines.push(Line::from(vec![
-                Span::styled("  ── ", Style::default().fg(Color::DarkGray)),
+                Span::styled("  ── ", Style::default().fg(t.dim)),
                 Span::styled(
                     entry.date.clone(),
                     Style::default()
-                        .fg(Color::LightBlue)
+                        .fg(t.accent)
                         .add_modifier(Modifier::BOLD),
                 ),
-                Span::styled(" ──", Style::default().fg(Color::DarkGray)),
+                Span::styled(" ──", Style::default().fg(t.dim)),
             ]));
             last_date = entry.date.clone();
         }
@@ -619,27 +621,27 @@ fn render_history(frame: &mut Frame, ctx: &Ctx) {
                 if selected {
                     Style::default().fg(accent)
                 } else {
-                    Style::default().fg(Color::DarkGray)
+                    Style::default().fg(t.dim)
                 },
             ),
             Span::raw(" "),
-            Span::styled(entry.sha.clone(), Style::default().fg(Color::Yellow)),
+            Span::styled(entry.sha.clone(), Style::default().fg(t.warn)),
             Span::raw(" "),
             Span::styled(
                 entry.subject.clone(),
                 if selected {
                     Style::default()
-                        .fg(Color::White)
+                        .fg(t.text)
                         .add_modifier(Modifier::BOLD)
                 } else {
-                    Style::default().fg(Color::Gray)
+                    Style::default().fg(t.muted)
                 },
             ),
         ]));
         if selected {
             list_lines.push(Line::from(Span::styled(
                 format!("    {} · {}", entry.author, entry.date),
-                Style::default().fg(Color::DarkGray),
+                Style::default().fg(t.dim),
             )));
         }
     }
@@ -657,11 +659,11 @@ fn render_history(frame: &mut Frame, ctx: &Ctx) {
         diff_lines.push(Line::from(vec![
             Span::styled(
                 entry.sha.clone(),
-                Style::default().fg(Color::Yellow),
+                Style::default().fg(t.warn),
             ),
             Span::styled(
                 format!("  {}", entry.subject),
-                Style::default().fg(Color::White),
+                Style::default().fg(t.text),
             ),
         ]));
         diff_lines.push(Line::from(""));
@@ -669,12 +671,12 @@ fn render_history(frame: &mut Frame, ctx: &Ctx) {
     if let Some(doc) = &app.history_diff {
         for diff_line in &doc.lines {
             let (prefix, color) = match diff_line.kind {
-                LineKind::Header => ("  ", Color::DarkGray),
-                LineKind::Hunk => ("", Color::Cyan),
-                LineKind::Context => ("  ", Color::Gray),
-                LineKind::Add => ("+ ", Color::Green),
-                LineKind::Remove => ("- ", Color::Red),
-                LineKind::Conflict => ("! ", Color::LightYellow),
+                LineKind::Header => ("  ", t.dim),
+                LineKind::Hunk => ("", t.accent),
+                LineKind::Context => ("  ", t.muted),
+                LineKind::Add => ("+ ", t.ok),
+                LineKind::Remove => ("- ", t.danger),
+                LineKind::Conflict => ("! ", t.warn),
             };
             diff_lines.push(Line::from(Span::styled(
                 format!("{}{}", prefix, diff_line.text),
@@ -684,7 +686,7 @@ fn render_history(frame: &mut Frame, ctx: &Ctx) {
     } else {
         diff_lines.push(Line::from(Span::styled(
             "no diff",
-            Style::default().fg(Color::DarkGray),
+            Style::default().fg(t.dim),
         )));
     }
     frame.render_widget(
@@ -694,15 +696,15 @@ fn render_history(frame: &mut Frame, ctx: &Ctx) {
     let hint = Line::from(vec![
         Span::styled(
             format!("  {}/{}", app.history_pick + 1, app.history.len()),
-            Style::default().fg(Color::LightBlue),
+            Style::default().fg(t.accent),
         ),
         Span::styled("   ", Style::default()),
         Span::styled("↑/↓", Style::default().fg(accent)),
-        Span::styled(" select   ", Style::default().fg(Color::Gray)),
+        Span::styled(" select   ", Style::default().fg(t.muted)),
         Span::styled("J/K", Style::default().fg(accent)),
-        Span::styled(" scroll diff   ", Style::default().fg(Color::Gray)),
+        Span::styled(" scroll diff   ", Style::default().fg(t.muted)),
         Span::styled("Enter/Esc", Style::default().fg(accent)),
-        Span::styled(" close", Style::default().fg(Color::Gray)),
+        Span::styled(" close", Style::default().fg(t.muted)),
     ]);
     frame.render_widget(Paragraph::new(hint), rows[1]);
 }
