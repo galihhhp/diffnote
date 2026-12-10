@@ -557,31 +557,8 @@ fn no_prompt(cmd: Command) -> Command {
     cmd
 }
 
-pub fn run_shell(repo: &Path, command: &str) -> Result<String> {
-    let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".to_string());
-    let marker = "__diffnote_output__";
-    let script = format!("echo {marker}; exec 2>&1; {command}");
-    let output = no_prompt(Command::new(shell))
-        .args(["-ic", &script])
-        .current_dir(repo)
-        .output()?;
-    let stdout = strip_ansi(&String::from_utf8_lossy(&output.stdout));
-    let text = match stdout.split_once(marker) {
-        Some((_, rest)) => rest
-            .trim_start_matches(|c| c == '\r' || c == '\n')
-            .to_string(),
-        None => {
-            let mut full = stdout;
-            full.push_str(&strip_ansi(&String::from_utf8_lossy(&output.stderr)));
-            full
-        }
-    };
-    if !output.status.success() {
-        return Err(anyhow!("{}", text.trim()));
-    }
-    Ok(text)
-}
 
+#[cfg(test)]
 fn strip_ansi(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut chars = text.chars();
@@ -912,7 +889,7 @@ pub fn commit(repo: &Path, message: &str) -> Result<String> {
 mod tests {
     use super::{
         augment_path, conflict_count, current_op,
-        blame_line, commit_summary, diff_text, discard_file, run, run_shell, snapshot,
+        blame_line, commit_summary, diff_text, discard_file, run, snapshot,
         merge_base, push_branch, snapshot_branch, stage_patch, strip_ansi, worktree_line, age_label,
         Op, Section,
     };
@@ -1147,34 +1124,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&repo);
     }
 
-    #[test]
-    fn run_shell_runs_interactively() {
-        let dir = std::env::temp_dir().join(format!("dn-shell-{}", std::process::id()));
-        let _ = std::fs::create_dir_all(&dir);
-        let out = run_shell(&dir, "case $- in *i*) echo interactive;; esac");
-        assert!(out.unwrap().contains("interactive"));
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn run_shell_captures_stderr_after_startup_noise() {
-        let dir = std::env::temp_dir().join(format!("dn-shell-err-{}", std::process::id()));
-        let _ = std::fs::create_dir_all(&dir);
-        let out = run_shell(&dir, "echo to-stderr >&2").unwrap();
-        assert!(out.contains("to-stderr"), "{}", out);
-        assert!(!out.contains("__diffnote_output__"), "{}", out);
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn run_shell_disables_git_prompts() {
-        let dir = std::env::temp_dir().join(format!("dn-shell-env-{}", std::process::id()));
-        let _ = std::fs::create_dir_all(&dir);
-        let out = run_shell(&dir, "echo prompt=$GIT_TERMINAL_PROMPT editor=$GIT_EDITOR").unwrap();
-        assert!(out.contains("prompt=0"), "{}", out);
-        assert!(out.contains("editor=true"), "{}", out);
-        let _ = std::fs::remove_dir_all(&dir);
-    }
 
     #[test]
     fn augment_path_prepends_new_tool_dirs_in_order() {

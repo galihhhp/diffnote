@@ -93,12 +93,6 @@ pub fn frame(app: &App) -> Option<(&'static str, u16, u16, Vec<(&'static str, &'
             24,
             vec![("Esc", "close")],
         ),
-        Mode::BranchInput => (
-            " New branch from base ",
-            64,
-            10,
-            vec![("Enter", "create"), ("Esc", "cancel")],
-        ),
         Mode::BasePicker => (
             " Choose base branch ",
             62,
@@ -135,7 +129,7 @@ pub fn frame(app: &App) -> Option<(&'static str, u16, u16, Vec<(&'static str, &'
             (app.palette_items().len() as u16 + 8).min(26),
             vec![("Enter", "run"), ("Esc", "cancel")],
         ),
-        Mode::Visual | Mode::CommentPanel | Mode::PullPanel | Mode::Normal => return None,
+        Mode::Visual | Mode::CommentPanel | Mode::Normal => return None,
     };
     Some(frame)
 }
@@ -479,15 +473,6 @@ pub fn body(frame: &mut Frame, ctx: &Ctx) -> Option<Vec<Line<'static>>> {
                 )));
             }
         }
-        Mode::BranchInput => {
-            lines.push(Line::from(Span::styled(
-                format!("Create a branch from '{}'", app.config.base_branch),
-                Style::default().fg(Color::Gray),
-            )));
-            lines.push(Line::from(""));
-            lines.extend(field_lines(&app.branch_input, field_width, accent));
-            lines.push(Line::from(""));
-        }
         Mode::BasePicker => {
             lines.push(Line::from(Span::styled(
                 format!("Comparing against '{}'", app.config.base_branch),
@@ -549,7 +534,7 @@ pub fn body(frame: &mut Frame, ctx: &Ctx) -> Option<Vec<Line<'static>>> {
             )));
             lines.push(Line::from(""));
         }
-        Mode::Visual | Mode::CommentPanel | Mode::PullPanel | Mode::Normal => {}
+        Mode::Visual | Mode::CommentPanel | Mode::Normal => {}
     }
     Some(lines)
 }

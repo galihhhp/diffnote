@@ -21,8 +21,6 @@ pub struct Config {
     pub clipboard_command: String,
     pub editor_command: String,
     pub base_branch: String,
-    pub update_command: String,
-    pub branchup_command: String,
     pub light: bool,
 }
 
@@ -54,7 +52,6 @@ fn default_keys() -> HashMap<String, String> {
         ("toggle_comments", "b"),
         ("goto_file", "o"),
         ("focus_comments", "p"),
-        ("focus_pulls", "P"),
         ("toggle_whole_file", "M"),
         ("toggle_wrap", "w"),
         ("palette", "C-p"),
@@ -63,8 +60,6 @@ fn default_keys() -> HashMap<String, String> {
         ("edit_comment", "m"),
         ("resend_comments", "R"),
         ("history", "L"),
-        ("update_branch", "gs"),
-        ("branchup", "gb"),
         ("search", "/"),
         ("next_match", "n"),
         ("prev_match", "N"),
@@ -89,8 +84,6 @@ fn default_keys() -> HashMap<String, String> {
         ("commit_info", "K"),
         ("scope_all", "g0"),
         ("scope_branch", "g1"),
-        ("scope_staged", "g2"),
-        ("scope_worktree", "g3"),
         ("scope_since_send", "g4"),
         ("mark_reviewed", "x"),
         ("next_unreviewed", "X"),
@@ -102,9 +95,7 @@ fn default_keys() -> HashMap<String, String> {
 }
 
 pub fn default_agents() -> Vec<String> {
-    [
-        "pi", "claude", "codex", "opencode", "aider", "goose", "cline",
-    ]
+    ["pi", "claude"]
     .iter()
     .map(|name| name.to_string())
     .collect()
@@ -119,20 +110,6 @@ pub fn default_templates() -> HashMap<String, String> {
         (
             "claude",
             r#"claude "Please address the review comments in {file}""#,
-        ),
-        (
-            "codex",
-            r#"codex "Please address the review comments in {file}""#,
-        ),
-        (
-            "opencode",
-            r#"opencode run "Please address the review comments in {file}""#,
-        ),
-        ("aider", "aider --message-file {file}"),
-        ("goose", "goose run --instructions {file}"),
-        (
-            "cline",
-            r#"cline "Please address the review comments in {file}""#,
         ),
     ]
     .iter()
@@ -225,8 +202,6 @@ impl Config {
             clipboard_command: default_clipboard(),
             editor_command: default_editor(),
             base_branch: "main".to_string(),
-            update_command: "{update_script} {base}".to_string(),
-            branchup_command: "{branchup_script} {branch} --base {base}".to_string(),
             light: false,
         };
         let path = config_path();
@@ -286,8 +261,6 @@ impl Config {
                 "editor_command" => config.editor_command = value.to_string(),
                 "base_branch" => config.base_branch = value.to_string(),
                 "theme" => config.light = value.eq_ignore_ascii_case("light"),
-                "update_command" => config.update_command = value.to_string(),
-                "branchup_command" => config.branchup_command = value.to_string(),
                 "adapters" => {
                     let list = parse_list(&value);
                     if !list.is_empty() {
@@ -360,15 +333,13 @@ mod tests {
                 clipboard_command: "pbcopy".to_string(),
                 editor_command: "nvim".to_string(),
                 base_branch: "main".to_string(),
-                update_command: "git_update {base}".to_string(),
-                branchup_command: "branchup {branch} --base {base}".to_string(),
                 light: false,
             };
             c.validate().unwrap();
             (c, String::new())
         };
         assert!(config.new_tab_command.starts_with("pi -- @{file}"));
-        assert_eq!(config.templates.len(), 7);
+        assert_eq!(config.templates.len(), 2);
     }
 
     #[test]

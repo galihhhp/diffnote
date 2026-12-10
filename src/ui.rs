@@ -41,9 +41,7 @@ fn mode_accent(mode: &Mode) -> Color {
         Mode::History => Color::LightYellow,
         Mode::DiffSearch => Color::LightCyan,
         Mode::CommentPanel => Color::LightMagenta,
-        Mode::PullPanel => Color::LightCyan,
         Mode::CommandOutput => Color::LightGreen,
-        Mode::BranchInput => Color::LightCyan,
         Mode::BasePicker => Color::LightBlue,
         Mode::RenameInput => Color::LightYellow,
         Mode::Loading => Color::LightGreen,
@@ -807,81 +805,6 @@ fn draw_comments(frame: &mut Frame, app: &App, area: Rect) {
     frame.render_widget(paragraph, area);
 }
 
-fn draw_pulls(frame: &mut Frame, app: &App, area: Rect) {
-    let focused = app.mode == Mode::PullPanel;
-    let lines: Vec<Line<'static>> = if let Some(error) = &app.pulls_error {
-        vec![Line::from(Span::styled(
-            error.clone(),
-            Style::default().fg(Color::Red),
-        ))]
-    } else if app.pulls.is_empty() {
-        let label = if app.pulls_fetcher.loading() {
-            "fetching"
-        } else {
-            "no open prs"
-        };
-        vec![Line::from(Span::styled(
-            label,
-            Style::default().fg(Color::DarkGray),
-        ))]
-    } else {
-        app.pulls
-            .iter()
-            .enumerate()
-            .map(|(index, pull)| {
-                let selected = focused && index == app.pull_pick;
-                let marker = if selected { "▸" } else { " " };
-                let style = if selected {
-                    Style::default()
-                        .fg(Color::White)
-                        .add_modifier(Modifier::BOLD | Modifier::UNDERLINED)
-                } else {
-                    Style::default().fg(Color::Gray)
-                };
-                let mut spans = vec![
-                    Span::styled(
-                        marker,
-                        if selected {
-                            Style::default().fg(Color::LightCyan)
-                        } else {
-                            Style::default().fg(Color::DarkGray)
-                        },
-                    ),
-                    Span::raw(" "),
-                    Span::styled(
-                        format!("#{} ", pull.number),
-                        Style::default().fg(Color::Cyan),
-                    ),
-                    Span::styled(
-                        format!("{} ", pull.repo),
-                        Style::default().fg(Color::DarkGray),
-                    ),
-                ];
-                if pull.draft {
-                    spans.push(Span::styled("draft ", Style::default().fg(Color::Yellow)));
-                }
-                spans.push(Span::styled(pull.title.clone(), style));
-                Line::from(spans)
-            })
-            .collect()
-    };
-    let title = if app.pulls_fetcher.loading() {
-        format!("PRs ({})  ·  refreshing", app.pulls.len())
-    } else {
-        format!("PRs ({})", app.pulls.len())
-    };
-    let paragraph = Paragraph::new(lines).block(
-        Block::default()
-            .borders(Borders::ALL)
-            .border_style(Style::default().fg(if focused {
-                Color::LightCyan
-            } else {
-                Color::DarkGray
-            }))
-            .title(title),
-    );
-    frame.render_widget(paragraph, area);
-}
 
 fn group_spans<'a>(
     label: &str,
@@ -930,7 +853,6 @@ fn draw_footer(frame: &mut Frame, app: &App, area: Rect) {
         (c.key("stage_selection"), "stage"),
         (c.key("edit_comment"), "edit"),
         (c.key("focus_comments"), "notes"),
-        (c.key("focus_pulls"), "prs"),
         (c.key("resend_comments"), "resend"),
     ];
     let git_ops = vec![
@@ -1146,14 +1068,12 @@ pub fn draw(frame: &mut Frame, app: &App) {
         let columns = Layout::default()
             .direction(Direction::Horizontal)
             .constraints([
-                Constraint::Percentage(42),
-                Constraint::Percentage(32),
-                Constraint::Percentage(26),
+                Constraint::Percentage(60),
+                Constraint::Percentage(40),
             ])
             .split(rows[1]);
         draw_comments(frame, app, columns[0]);
-        draw_pulls(frame, app, columns[1]);
-        draw_stashes(frame, app, columns[2]);
+        draw_stashes(frame, app, columns[1]);
         rows[0]
     } else {
         chunks[1]
@@ -1175,7 +1095,6 @@ pub fn draw(frame: &mut Frame, app: &App) {
     draw_footer(frame, app, chunks[2]);
     if app.mode != Mode::Normal
         && app.mode != Mode::CommentPanel
-        && app.mode != Mode::PullPanel
     {
         draw_overlay(frame, app);
     }
@@ -1192,7 +1111,7 @@ pub(crate) const GIT_GROUPS: [&str; 5] = [
 pub(crate) fn git_group(action: &str) -> usize {
     match action {
         "stage" | "stage_all" | "unstage" | "unstage_all" | "stage_hunk" | "discard" => 0,
-        "commit" | "branchup" | "rename_branch" | "update_branch" | "pick_base" | "refresh" => 1,
+        "commit" | "rename_branch" | "pick_base" | "refresh" => 1,
         "push" | "force_push" | "pull" => 2,
         "stash_push" | "stash_pop" => 3,
         _ => 4,

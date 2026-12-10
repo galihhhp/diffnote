@@ -1,5 +1,5 @@
 use crate::comments::{CommentStore, Draft};
-use crate::config::{Config, SendMode};
+use crate::config::Config;
 use crate::diff::{DiffDoc, LineKind};
 use crate::git::{self, FileEntry, Section, Snapshot};
 use crate::highlight::Token;
@@ -20,8 +20,6 @@ pub enum View {
 pub enum Scope {
     All,
     Branch,
-    Staged,
-    Worktree,
     SinceSend,
 }
 
@@ -30,8 +28,6 @@ impl Scope {
         match self {
             Scope::All => "all",
             Scope::Branch => "branch vs base",
-            Scope::Staged => "staged",
-            Scope::Worktree => "unstaged",
             Scope::SinceSend => "since send",
         }
     }
@@ -50,9 +46,7 @@ pub enum Mode {
     History,
     DiffSearch,
     CommentPanel,
-    PullPanel,
     CommandOutput,
-    BranchInput,
     BasePicker,
     RenameInput,
     Loading,
@@ -65,7 +59,6 @@ pub enum Mode {
 type PendingComment = Draft;
 
 pub enum PendingCommand {
-    Shell { title: String, command: String },
     Push { force: bool },
     Pull,
     Rename { name: String },
@@ -122,7 +115,6 @@ pub struct App {
     pub branch_state: git::BranchState,
     pub command_title: String,
     pub command_output: String,
-    pub branch_input: String,
     pub h_scroll: u16,
     pub base_branches: Vec<String>,
     pub base_pick: usize,
@@ -144,10 +136,6 @@ pub struct App {
     pub stash_pick: usize,
     pub merge_state: Option<String>,
     pub conflict_count: usize,
-    pub pulls: Vec<crate::pulls::Pull>,
-    pub pull_pick: usize,
-    pub pulls_error: Option<String>,
-    pub pulls_fetcher: crate::pulls::Fetcher,
     pub blame: Option<git::Blame>,
     pub blame_visible: bool,
     pub blame_cache: HashMap<(String, usize), Option<git::Blame>>,
@@ -165,16 +153,6 @@ pub fn doc_key(entry: &FileEntry) -> String {
     format!("{}:{}", entry.path, entry.section.tag())
 }
 
-fn scoped(snapshot: Snapshot, sections: &[Section]) -> Snapshot {
-    Snapshot {
-        files: snapshot
-            .files
-            .into_iter()
-            .filter(|entry| sections.contains(&entry.section))
-            .collect(),
-        head: snapshot.head,
-    }
-}
 fn key_to_string(key: KeyEvent) -> String {
     match key.code {
         KeyCode::Char(character) => {
@@ -217,9 +195,7 @@ impl App {
         };
         let scope = match saved.scope.as_deref() {
             Some("branch") => Scope::Branch,
-            Some("staged") => Scope::Staged,
             Some("since_send") => Scope::SinceSend,
-            Some("worktree") => Scope::Worktree,
             _ => Scope::All,
         };
         let mut app = App {
@@ -263,7 +239,6 @@ impl App {
             branch_state: git::BranchState::default(),
             command_title: String::new(),
             command_output: String::new(),
-            branch_input: String::new(),
             h_scroll: 0,
             base_branches: Vec::new(),
             base_pick: 0,
@@ -284,10 +259,6 @@ impl App {
             stash_pick: 0,
             merge_state: None,
             conflict_count: 0,
-            pulls: Vec::new(),
-            pull_pick: 0,
-            pulls_error: None,
-            pulls_fetcher: crate::pulls::Fetcher::default(),
             blame: None,
             blame_visible: true,
             blame_cache: HashMap::new(),
@@ -402,11 +373,6 @@ impl App {
         self.snapshot = match self.scope {
             Scope::All => git::snapshot(&self.repo)?,
             Scope::Branch | Scope::SinceSend => git::snapshot_branch(&self.repo, &base_rev)?,
-            Scope::Staged => scoped(git::snapshot(&self.repo)?, &[Section::Staged]),
-            Scope::Worktree => scoped(
-                git::snapshot(&self.repo)?,
-                &[Section::Unstaged, Section::Untracked, Section::Unmerged],
-            ),
         };
         self.review_key = format!("{}..{}", base_rev, self.snapshot.head);
         self.docs.clear();
@@ -639,8 +605,6 @@ impl App {
             match self.scope {
                 Scope::All => "all",
                 Scope::Branch => "branch",
-                Scope::Staged => "staged",
-                Scope::Worktree => "worktree",
                 Scope::SinceSend => "since_send",
             }
             .to_string(),
@@ -740,13 +704,11 @@ impl App {
             Mode::History => self.handle_history(&pressed),
             Mode::DiffSearch => self.handle_search(&pressed, key),
             Mode::CommentPanel => self.handle_comment_panel(&pressed),
-            Mode::PullPanel => self.handle_pull_panel(&pressed),
             Mode::CommandOutput => {
                 if pressed == "Esc" || pressed == "q" || pressed == self.config.key("quit") {
                     self.mode = Mode::Normal;
                 }
             }
-            Mode::BranchInput => self.handle_branch_input(&pressed, key),
             Mode::BasePicker => self.handle_base_picker(&pressed),
             Mode::RenameInput => self.handle_rename_input(&pressed, key),
             Mode::StashPicker => self.handle_stash_picker(&pressed),
@@ -836,13 +798,6 @@ impl App {
             return;
         };
         match command {
-            PendingCommand::Shell { title, command } => {
-                self.command_title = format!("{}: {}", title, command);
-                self.start_job(
-                    title,
-                    Box::new(move |repo: &Path| git::run_shell(repo, &command)),
-                );
-            }
             PendingCommand::Push { force } => {
                 self.command_title = if force {
                     "git push -u origin HEAD --force-with-lease".to_string()
@@ -965,8 +920,6 @@ impl App {
             "commit_info" => self.open_commit_info(),
             "scope_all" => self.set_scope(Scope::All),
             "scope_branch" => self.set_scope(Scope::Branch),
-            "scope_staged" => self.set_scope(Scope::Staged),
-            "scope_worktree" => self.set_scope(Scope::Worktree),
             "scope_since_send" => self.set_scope(Scope::SinceSend),
             "next_hunk" => self.jump_hunk(1),
             "prev_hunk" => self.jump_hunk(-1),
@@ -1023,15 +976,12 @@ impl App {
             }
             "goto_file" => self.open_file_picker(),
             "focus_comments" => self.focus_comments(),
-            "focus_pulls" => self.focus_pulls(),
             "edit_comment" => self.start_edit_comment(),
             "resend_comments" => self.resend_comments(),
             "palette" => self.open_palette(),
             "mark_reviewed" => self.toggle_reviewed_file(),
             "next_unreviewed" => self.jump_unreviewed(),
             "history" => self.open_history(),
-            "update_branch" => self.run_update(),
-            "branchup" => self.open_branch_input(),
             "search" => self.open_search(),
             "next_match" => self.cycle_match(1),
             "prev_match" => self.cycle_match(-1),
@@ -1230,95 +1180,6 @@ impl App {
             }
     }
 
-    pub fn poll_pulls(&mut self) {
-        if self.pager {
-            return;
-        }
-        if let Some(result) = self.pulls_fetcher.poll() {
-            match result {
-                Ok(pulls) => {
-                    if self.pull_pick >= pulls.len() {
-                        self.pull_pick = pulls.len().saturating_sub(1);
-                    }
-                    self.pulls = pulls;
-                    self.pulls_error = None;
-                }
-                Err(error) => self.pulls_error = Some(error),
-            }
-        }
-        if self.pulls_fetcher.due() {
-            self.pulls_fetcher.start();
-        }
-    }
-
-    pub(crate) fn focus_pulls(&mut self) {
-        if self.pulls.is_empty() {
-            self.pulls_fetcher.force();
-            self.status = match &self.pulls_error {
-                Some(error) => format!("prs: {}", error),
-                None if self.pulls_fetcher.loading() => "prs: loading".to_string(),
-                None => "no open prs".to_string(),
-            };
-            return;
-        }
-        if self.pull_pick >= self.pulls.len() {
-            self.pull_pick = 0;
-        }
-        self.mode = Mode::PullPanel;
-        self.status = "prs: j/k select, Enter open in browser, y copy url, r refresh, Esc back"
-            .to_string();
-    }
-
-    pub(crate) fn handle_pull_panel(&mut self, pressed: &str) {
-        if pressed == "Esc"
-            || pressed == "q"
-            || pressed == self.config.key("cancel")
-            || pressed == self.config.key("focus_pulls")
-        {
-            self.mode = Mode::Normal;
-            return;
-        }
-        let length = self.pulls.len();
-        if pressed == "Up" || pressed == self.config.key("up") {
-            self.pull_pick = self.pull_pick.saturating_sub(1);
-            return;
-        }
-        if pressed == "Down" || pressed == self.config.key("down") {
-            self.pull_pick = (self.pull_pick + 1).min(length.saturating_sub(1));
-            return;
-        }
-        if pressed == "r" || pressed == self.config.key("refresh") {
-            self.pulls_fetcher.force();
-            self.status = "refreshing prs".to_string();
-            return;
-        }
-        let Some(pull) = self.pulls.get(self.pull_pick).cloned() else {
-            self.mode = Mode::Normal;
-            return;
-        };
-        if pressed == self.config.key("copy") {
-            match transport::send(
-                &Target::Clipboard,
-                &pull.url,
-                SendMode::Queue,
-                &self.repo,
-                &self.config,
-            ) {
-                Ok(message) => self.status = message,
-                Err(error) => self.status = error.to_string(),
-            }
-            return;
-        }
-        if pressed == "Enter" || pressed == self.config.key("confirm") {
-            match crate::pulls::open(&pull.url) {
-                Ok(()) => {
-                    self.status = format!("#{} {} opened", pull.number, pull.repo);
-                    self.mode = Mode::Normal;
-                }
-                Err(error) => self.status = format!("open failed: {}", error),
-            }
-        }
-    }
 
     pub(crate) fn open_base_picker(&mut self) {
         self.base_branches = git::list_branches(&self.repo).unwrap_or_default();
@@ -1394,46 +1255,6 @@ impl App {
             }
     }
 
-    pub(crate) fn open_branch_input(&mut self) {
-        self.branch_input.clear();
-        self.mode = Mode::BranchInput;
-    }
-
-    pub(crate) fn handle_branch_input(&mut self, pressed: &str, key: KeyEvent) {
-        if pressed == "Esc" || pressed == self.config.key("cancel") {
-            self.mode = Mode::Normal;
-            return;
-        }
-        if pressed == "Backspace" {
-            self.branch_input.pop();
-            return;
-        }
-        if pressed == "C-u" {
-            self.branch_input.clear();
-            return;
-        }
-        if pressed == "Enter" || pressed == self.config.key("confirm") {
-            let name = self.branch_input.trim().to_string();
-            self.mode = Mode::Normal;
-            if name.is_empty() {
-                self.status = "branch name is empty".to_string();
-                return;
-            }
-            let command = self
-                .config
-                .branchup_command
-                .replace("{branch}", &name)
-                .replace("{base}", &self.config.base_branch);
-            self.run_command("branchup", &command);
-            return;
-        }
-        if let KeyCode::Char(character) = key.code
-            && !key.modifiers.contains(KeyModifiers::CONTROL)
-                && !key.modifiers.contains(KeyModifiers::ALT)
-            {
-                self.branch_input.push(character);
-            }
-    }
 
     pub fn poll_tree(&mut self) {
         if self.mode != Mode::Normal || self.pager {
@@ -1599,10 +1420,6 @@ impl App {
                 let clean = text.replace("\r\n", " ").replace(['\r', '\n'], " ");
                 self.search_query.push_str(&clean);
                 self.update_search();
-            }
-            Mode::BranchInput => {
-                let clean = text.replace(['\r', '\n'], "");
-                self.branch_input.push_str(&clean);
             }
             Mode::RenameInput => {
                 let clean = text.replace(['\r', '\n'], "");
@@ -1848,11 +1665,6 @@ mod tests {
             .unwrap();
         let mut app = App::new(&repo, None, None).unwrap();
         app.config.base_branch = base;
-        app.set_scope(Scope::Staged);
-        assert_eq!(app.snapshot.files.len(), 1);
-        assert_eq!(app.snapshot.files[0].section, Section::Staged);
-        app.set_scope(Scope::Worktree);
-        assert!(app.snapshot.files.is_empty());
         app.set_scope(Scope::Branch);
         assert_eq!(app.snapshot.files.len(), 1);
         assert_eq!(app.snapshot.files[0].section, Section::Review);

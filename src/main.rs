@@ -7,8 +7,6 @@ mod diff;
 mod export;
 mod git;
 mod highlight;
-mod pulls;
-mod scripts;
 mod session;
 mod transport;
 mod ui;
@@ -157,7 +155,6 @@ fn run(
     while !app.should_quit {
         app.poll_editor();
         app.poll_tree();
-        app.poll_pulls();
         app.poll_blame();
         terminal.draw(|frame| ui::draw(frame, &app))?;
         if app.mode == app::Mode::Loading {

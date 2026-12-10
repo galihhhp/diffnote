@@ -2,25 +2,18 @@ send_mode = "submit"
 split = true
 show_comments = true
 adapters = ["rex", "tmux", "inbox", "clipboard"]
-agents = ["pi", "claude", "codex", "opencode", "aider", "goose", "cline"]
+agents = ["pi", "claude"]
 
 new_tab_agent = "pi"
 clipboard_command = "pbcopy"
 editor_command = "nvim"
 base_branch = "main"
-update_command = "{update_script} {base}"
-branchup_command = "{branchup_script} {branch} --base {base}"
 
 
 
 [templates]
 pi = 'pi -- @{file} "Please address these review comments"'
 claude = 'claude "Please address the review comments in {file}"'
-codex = 'codex "Please address the review comments in {file}"'
-opencode = 'opencode run "Please address the review comments in {file}"'
-aider = 'aider --message-file {file}'
-goose = 'goose run --instructions {file}'
-cline = 'cline "Please address the review comments in {file}"'
 
 [keys]
 quit = "q"
@@ -53,8 +46,6 @@ toggle_whole_file = "M"
 edit_comment = "m"
 resend_comments = "R"
 history = "L"
-update_branch = "gs"
-branchup = "gb"
 search = "/"
 next_match = "n"
 prev_match = "N"
@@ -78,5 +69,3 @@ blame = "B"
 commit_info = "K"
 scope_all = "g0"
 scope_branch = "g1"
-scope_staged = "g2"
-scope_worktree = "g3"

@@ -42,26 +42,6 @@ impl App {
     }
 
 
-    pub(crate) fn run_update(&mut self) {
-        let command = self
-            .config
-            .update_command
-            .replace("{base}", &self.config.base_branch);
-        self.run_command("git_update", &command);
-    }
-
-    pub(crate) fn run_command(&mut self, title: &str, template: &str) {
-        let mut command = template.to_string();
-        for token in ["{update_script}", "{branchup_script}"] {
-            if let Some(path) = crate::scripts::command_path(token) {
-                command = command.replace(token, &crate::transport::shell_quote(&path.display().to_string()));
-            }
-        }
-        self.queue(
-            PendingCommand::Shell { title: title.to_string(), command },
-            &format!("running {}", title),
-        );
-    }
 
 
     pub(crate) fn reject_bulk_index_op(&mut self, action: &str) -> bool {

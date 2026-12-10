@@ -59,11 +59,11 @@ Run `?` inside diffnote for the full list. Defaults:
 | --- | --- |
 | Navigate | `Tab` view, `f`/`F` file, `]`/`[` hunk, `o` jump to file, `/` search, `n`/`N` match, `h`/`l`/`0` pan split view |
 | Review | `c` comment, `m` edit note, `1` focus notes, `x` mark reviewed, `X` next unreviewed, `R` resend, `s` send, `S` target |
-| Git | `g` opens the git command menu, `ga` stage, `gA` stage all, `gu` unstage, `gU` unstage all, `gh` stage hunk, `gd` discard changes to a file (confirmed), `gc` commit, `gr` refresh, `gs` update branch, `gb` new branch, `gB` choose base, `gn` rename, `gl` pull, `gp` push, `gP` force-with-lease push, `gz` stash push (asks for a title), `gZ` stash pop (pick from a list) |
+| Git | `g` opens the git command menu, `ga` stage, `gA` stage all, `gu` unstage, `gU` unstage all, `gh` stage hunk, `gd` discard changes to a file (confirmed), `gc` commit, `gr` refresh, `gB` choose base, `gn` rename, `gl` pull, `gp` push, `gP` force-with-lease push, `gz` stash push (asks for a title), `gZ` stash pop (pick from a list) |
 | View | `v` split, `b` comments, `w` wrap, `+`/`-` more/less context, `L` commit log, `J`/`K` scroll log diff, `B` inline blame, `K` commit of the cursor line |
 | Tools | `C-p` command palette, `t` new agent tab, `e` editor tab, `E` editor float, `?` help |
 | Select | `V` select lines, then `A` stage selection or `c` range comment |
-| Scope | `g0` everything, `g1` branch vs base, `g2` staged only, `g3` unstaged only, `g4` since last send |
+| Scope | `g0` everything, `g1` branch vs base, `g4` since last send |
 
 `C-p` filters every bound key by name, in case you forget one. The mouse works too: the wheel scrolls the diff, the horizontal wheel pans, and a click in the file list selects that file.
 
@@ -71,21 +71,18 @@ Multiline input: `C-j` or `Shift+Enter` for a newline, `Enter` to commit, `C-u` 
 
 ## Review scopes
 
-Four lenses on the same repo, plus the default that shows everything:
+Three lenses on the same repo, plus the default that shows everything:
 
 | Key | Shows | Underneath |
 | --- | --- | --- |
 | `g0` | everything, as before | staged + unstaged + untracked |
 | `g1` | the whole branch against the fork point | `git diff $(git merge-base <base> HEAD)` |
-| `g2` | only what the next commit will contain | `git diff --cached` |
-| `g3` | only work done since you last staged | `git diff` |
 | `g4` | only what changed since you last sent comments | `git diff <sent-head>` |
 
 `g1` diffs the **merge base** — the commit where your branch left the base — against the working tree, so it includes commits, staged, and unstaged in one list, tagged `Review`. Work that landed on the base branch after you forked is ignored, the same way a pull request shows it. It does not list untracked files, because `git diff` cannot see them. The header shows `scope <name>` whenever you are not on `g0`.
 
 `g4` diffs the HEAD recorded when you pressed `s`, against the working tree. It falls back to the branch base until you have sent something, and it is the fastest way to review what an agent changed after a round of comments.
 
-Staging while in `g2` or `g3` still works, but the file then moves out of that lens on the next refresh. That is git, not a bug.
 
 ## Blame and commit info
 
@@ -135,24 +132,17 @@ send_mode = "submit"
 split = true
 show_comments = true
 adapters = ["rex", "tmux", "inbox", "clipboard"]
-agents = ["pi", "claude", "codex", "opencode", "aider", "goose", "cline"]
+agents = ["pi", "claude"]
 
 new_tab_agent = "pi"
 clipboard_command = "pbcopy"
 editor_command = "nvim"
 base_branch = "main"
 theme = "dark"
-update_command = "{update_script} {base}"
-branchup_command = "{branchup_script} {branch} --base {base}"
 
 [templates]
 pi = 'pi -- @{file} "Please address these review comments"'
 claude = 'claude "Please address the review comments in {file}"'
-codex = 'codex "Please address the review comments in {file}"'
-opencode = 'opencode run "Please address the review comments in {file}"'
-aider = 'aider --message-file {file}'
-goose = 'goose run --instructions {file}'
-cline = 'cline "Please address the review comments in {file}"'
 ```
 
 `{file}` expands to a shell-quoted absolute path of the saved review payload. `new_tab_agent` selects a template from `[templates]`; the default is `pi`. Set `new_tab_command` directly to override the selected template. Add your own harness by adding it to `agents` and giving it a template.
@@ -168,13 +158,9 @@ cline = 'cline "Please address the review comments in {file}"'
 | `theme` | `dark` or `light`; the light palette swaps the tints used for changed words and added/removed lines |
 | `base_branch` | Branch to compare against; header shows ahead/behind and "up to date"; `p` changes it for the session from a list of local branches |
 | `rename_branch`, `push` | Key bindings for `gn` (rename current branch) and `gp` (`git push -u origin HEAD`), both confirmed before running |
-| `update_command`, `branchup_command` | Shell commands run with `gs` / `gb`; `{base}` and `{branch}` expand before running |
 
-All git command keys start with `g` (like `gc` for commit). Press `g` to open the menu, then the second key. `gB` opens a list of local branches to pick the base for this session; the header and `gs`/`gb` update immediately. `gn` prompts for a new name and renames the current local branch. `gl` runs `git pull`, `gp` runs `git push -u origin HEAD`, and `gP` runs `git push -u origin HEAD --force-with-lease`. All of them ask for confirmation first. `gP` uses a red warning because it can rewrite remote history. Every git command shows a loading overlay while it runs, then the command output. `gp` and `gP` refuse to run on a detached HEAD.
+All git command keys start with `g` (like `gc` for commit). Press `g` to open the menu, then the second key. `gB` opens a list of local branches to pick the base for this session; the header updates immediately. `gn` prompts for a new name and renames the current local branch. `gl` runs `git pull`, `gp` runs `git push -u origin HEAD`, and `gP` runs `git push -u origin HEAD --force-with-lease`. All of them ask for confirmation first. `gP` uses a red warning because it can rewrite remote history. Every git command shows a loading overlay while it runs, then the command output. `gp` and `gP` refuse to run on a detached HEAD.
 
-`U` runs `update_command` and `B` prompts for a branch name then runs `branchup_command`. Both run through `$SHELL -ic` (falling back to `/bin/sh`), and output appears in a dismissible overlay before the view refreshes. `{update_script}` and `{branchup_script}` expand to bundled POSIX-sh scripts in `scripts/`, which diffnote writes to `$XDG_DATA_HOME/diffnote/scripts/` on first use. Replace those tokens with any command you like — including shell functions from your own `.zshrc`.
-
-The bundled scripts stash uncommitted changes, pull the base branch, and rebase/create a branch. They mutate the worktree; review `scripts/git_update.sh` and `scripts/branchup.sh` before using them. If the base branch does not exist locally, the header says so.
 
 Unknown keys are ignored. Duplicate key bindings produce a warning in the status line.
 
@@ -184,7 +170,7 @@ Unknown keys are ignored. Duplicate key bindings produce a warning in the status
 
 ## Bottom panel
 
-The bottom row is split in two: comments take 70% on the left, the stash list 30% on the right (`Stash (n)` shows how many you have). `p` focuses the comments panel; `gz` asks for a title and stashes the working tree including untracked files; `gZ` opens a picker listing every stash so you choose which one to pop.
+The bottom row is split in two: comments take 60% on the left, the stash list 40% on the right (`Stash (n)` shows how many you have). `p` focuses the comments panel; `gz` asks for a title and stashes the working tree including untracked files; `gZ` opens a picker listing every stash so you choose which one to pop.
 
 ## Local state
 
