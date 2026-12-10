@@ -1,5 +1,5 @@
 use crate::config::SendMode;
-use anyhow::{anyhow, Result};
+use anyhow::{Result, anyhow};
 use std::collections::HashMap;
 use std::io::Write;
 use std::path::Path;
@@ -95,7 +95,6 @@ impl Target {
             _ => None,
         }
     }
-
 }
 
 #[derive(Clone, Debug)]
@@ -123,7 +122,9 @@ fn child_agent(pid: u64, agents: &[String]) -> Option<String> {
     for line in text.lines() {
         let mut fields = line.split_whitespace();
         let Some(id) = fields.next() else { continue };
-        let Some(parent) = fields.next() else { continue };
+        let Some(parent) = fields.next() else {
+            continue;
+        };
         let args = fields.collect::<Vec<_>>().join(" ");
         kids.entry(parent.to_string())
             .or_default()
@@ -137,8 +138,7 @@ fn child_agent(pid: u64, agents: &[String]) -> Option<String> {
             let mut words = args.split_whitespace();
             let first = words.next().unwrap_or("");
             let second = words.next().unwrap_or("");
-            if let Some(agent) = agent_word(first, agents).or_else(|| agent_word(second, agents))
-            {
+            if let Some(agent) = agent_word(first, agents).or_else(|| agent_word(second, agents)) {
                 return Some(agent.to_string());
             }
             queue.push(id);
@@ -197,16 +197,18 @@ fn rex_candidates(_repo: &Path, agents: &[String]) -> Vec<Candidate> {
             let foreground = &item["foreground"];
             for name in ["argv0", "name", "invoked_path"] {
                 if let Some(word) = foreground[name].as_str()
-                    && let Some(agent) = agent_word(word, agents) {
-                        app = agent.to_string();
-                        break;
-                    }
+                    && let Some(agent) = agent_word(word, agents)
+                {
+                    app = agent.to_string();
+                    break;
+                }
             }
         }
         if app.is_empty()
-            && let Some(pid) = item["foreground"]["pid"].as_u64() {
-                app = child_agent(pid, agents).unwrap_or_default();
-            }
+            && let Some(pid) = item["foreground"]["pid"].as_u64()
+        {
+            app = child_agent(pid, agents).unwrap_or_default();
+        }
         if !agents.iter().any(|agent| agent == &app) {
             continue;
         }
@@ -225,7 +227,11 @@ fn rex_candidates(_repo: &Path, agents: &[String]) -> Vec<Candidate> {
                 app,
                 state,
                 suffix,
-                if block == self_block { " [this terminal]" } else { "" }
+                if block == self_block {
+                    " [this terminal]"
+                } else {
+                    ""
+                }
             )
         } else {
             format!(
@@ -234,7 +240,11 @@ fn rex_candidates(_repo: &Path, agents: &[String]) -> Vec<Candidate> {
                 state,
                 title,
                 suffix,
-                if block == self_block { " [this terminal]" } else { "" }
+                if block == self_block {
+                    " [this terminal]"
+                } else {
+                    ""
+                }
             )
         };
         found.push(Candidate {
@@ -357,11 +367,7 @@ fn lua_string(value: &str) -> String {
     serde_json::to_string(value).unwrap_or_else(|_| "\"\"".to_string())
 }
 
-fn spawn_headless(
-    repo: &Path,
-    payload: &str,
-    config: &crate::config::Config,
-) -> Result<String> {
+fn spawn_headless(repo: &Path, payload: &str, config: &crate::config::Config) -> Result<String> {
     if config.spawn_command.trim().is_empty() {
         return Err(anyhow!("spawn_command is not set in config"));
     }
@@ -442,7 +448,8 @@ fn rex_session() -> Option<String> {
 
 fn which(program: &str) -> bool {
     let path = std::env::var("PATH").unwrap_or_default();
-    path.split(':').any(|dir| Path::new(dir).join(program).is_file())
+    path.split(':')
+        .any(|dir| Path::new(dir).join(program).is_file())
 }
 
 fn copy_to_clipboard(program: &str, payload: &str) -> Result<String> {
@@ -494,7 +501,11 @@ fn spawn_new_tab(
                 &command,
             ])
             .status()?;
-        return Ok(format!("opened tmux window: {} ({})", agent_name, file.display()));
+        return Ok(format!(
+            "opened tmux window: {} ({})",
+            agent_name,
+            file.display()
+        ));
     }
     let label = format!("diffnote {}", agent_name);
     let script = format!(
@@ -514,15 +525,18 @@ return {{ ok = true, window_id = w.window_id }}
         label = lua_string(&label),
     );
     let out = run_with_stdin("rex", &["do", "-"], &script)?;
-    let value: serde_json::Value =
-        serde_json::from_slice(&out).unwrap_or(serde_json::Value::Null);
+    let value: serde_json::Value = serde_json::from_slice(&out).unwrap_or(serde_json::Value::Null);
     if value.get("ok").and_then(|ok| ok.as_bool()) != Some(true) {
         return Err(anyhow!(
             "new tab failed: {}",
             value["err"].as_str().unwrap_or("unknown error")
         ));
     }
-    Ok(format!("opened new tab: {} ({})", agent_name, file.display()))
+    Ok(format!(
+        "opened new tab: {} ({})",
+        agent_name,
+        file.display()
+    ))
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -544,7 +558,11 @@ pub fn open_editor(
     paired_session: Option<&str>,
 ) -> Result<std::path::PathBuf> {
     let session = rex_session()
-        .or_else(|| paired_session.filter(|value| !value.is_empty()).map(str::to_string))
+        .or_else(|| {
+            paired_session
+                .filter(|value| !value.is_empty())
+                .map(str::to_string)
+        })
         .unwrap_or_default();
     if session.is_empty() && std::env::var_os("TMUX").is_none() {
         return Err(anyhow!(
@@ -611,8 +629,7 @@ return {{ ok = true, window_id = w.window_id }}
         variant = lua_string(variant),
     );
     let out = run_with_stdin("rex", &["do", "-"], &script)?;
-    let value: serde_json::Value =
-        serde_json::from_slice(&out).unwrap_or(serde_json::Value::Null);
+    let value: serde_json::Value = serde_json::from_slice(&out).unwrap_or(serde_json::Value::Null);
     if value.get("ok").and_then(|ok| ok.as_bool()) != Some(true) {
         return Err(anyhow!(
             "editor launch failed: {}",
@@ -672,15 +689,13 @@ pub fn send(
             }
             Ok(format!("wrote {}", path.display()))
         }
-        Target::Clipboard => {
-            copy_to_clipboard(&config.clipboard_command, payload)
-        }
+        Target::Clipboard => copy_to_clipboard(&config.clipboard_command, payload),
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{render_template, Target};
+    use super::{Target, render_template};
 
     #[test]
     fn every_target_round_trips_through_encode() {

@@ -436,21 +436,17 @@ impl App {
             } else {
                 3 + self.extra_context as usize
             };
-            let raw = git::diff_text(
-                &self.repo,
-                &entry.path,
-                entry.section,
-                context,
-                &base_rev,
-            )
-            .unwrap_or_default();
+            let raw = git::diff_text(&self.repo, &entry.path, entry.section, context, &base_rev)
+                .unwrap_or_default();
             let mut doc = crate::diff::parse(&raw, &entry.path);
             if entry.section == Section::Unmerged {
                 crate::diff::mark_conflicts(&mut doc);
             }
             let lines: Vec<String> = doc.lines.iter().map(|line| line.text.clone()).collect();
-            self.tokens
-                .insert(key.clone(), crate::highlight::highlight(&entry.path, &lines));
+            self.tokens.insert(
+                key.clone(),
+                crate::highlight::highlight(&entry.path, &lines),
+            );
             self.docs.insert(key.clone(), doc);
             self.hashes.insert(
                 key,
@@ -470,10 +466,7 @@ impl App {
         if self.selected >= self.snapshot.files.len() {
             self.selected = 0;
         }
-        let length = self
-            .current_doc()
-            .map(|doc| doc.lines.len())
-            .unwrap_or(1);
+        let length = self.current_doc().map(|doc| doc.lines.len()).unwrap_or(1);
         self.cursor = self.cursor.min(length.saturating_sub(1));
         Ok(())
     }
@@ -500,7 +493,9 @@ impl App {
             .config
             .keys
             .keys()
-            .filter(|action| self.palette_query.is_empty() || subsequence(&self.palette_query, action))
+            .filter(|action| {
+                self.palette_query.is_empty() || subsequence(&self.palette_query, action)
+            })
             .cloned()
             .collect();
         for (harness, _) in GENERATE_HARNESSES {
@@ -712,7 +707,6 @@ impl App {
         self.save_session();
     }
 
-
     pub(crate) fn restore_session(&mut self) {
         if self.pager {
             return;
@@ -813,7 +807,11 @@ impl App {
         self.mode = Mode::Loading;
     }
 
-    pub(crate) fn start_job(&mut self, label: String, job: Box<dyn FnOnce(&Path) -> Result<String> + Send>) {
+    pub(crate) fn start_job(
+        &mut self,
+        label: String,
+        job: Box<dyn FnOnce(&Path) -> Result<String> + Send>,
+    ) {
         let repo = self.repo.clone();
         let (sender, receiver) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
@@ -851,10 +849,9 @@ impl App {
     }
 
     pub(crate) fn generate_commit_message(&mut self) {
-        let Some(command) = harness_command(
-            &self.config.generate_harness,
-            &self.config.generate_command,
-        ) else {
+        let Some(command) =
+            harness_command(&self.config.generate_harness, &self.config.generate_command)
+        else {
             self.status = format!("unknown generate_harness: {}", self.config.generate_harness);
             return;
         };
@@ -877,14 +874,12 @@ impl App {
         });
         self.pending_generate = Some(receiver);
         self.generate_branch = false;
-
     }
 
     pub(crate) fn generate_branch_names(&mut self, from_staged: bool) {
-        let Some(command) = harness_command(
-            &self.config.generate_harness,
-            &self.config.generate_command,
-        ) else {
+        let Some(command) =
+            harness_command(&self.config.generate_harness, &self.config.generate_command)
+        else {
             self.status = format!("unknown generate_harness: {}", self.config.generate_harness);
             return;
         };
@@ -1108,12 +1103,12 @@ impl App {
             "new_tab" => self.send_new_tab(),
             "pick_target" => {
                 self.candidates = transport::candidates(
-                &self.repo,
-                &self.config.adapters,
-                &self.config.agents,
-                &self.config.new_tab_agent,
-                &self.config.spawn_command,
-            );
+                    &self.repo,
+                    &self.config.adapters,
+                    &self.config.agents,
+                    &self.config.new_tab_agent,
+                    &self.config.spawn_command,
+                );
                 self.pending_send = false;
                 self.selected_target = 0;
                 self.mode = Mode::TargetPicker;
@@ -1178,7 +1173,10 @@ impl App {
             "stage_selection" => {
                 if let Some(anchor) = self.visual_anchor {
                     self.queue(
-                        PendingCommand::ApplySelection { start: anchor, end: self.cursor },
+                        PendingCommand::ApplySelection {
+                            start: anchor,
+                            end: self.cursor,
+                        },
                         "staging selected lines",
                     );
                 } else {
@@ -1386,13 +1384,12 @@ impl App {
         }
         if let KeyCode::Char(character) = key.code
             && !key.modifiers.contains(KeyModifiers::CONTROL)
-                && !key.modifiers.contains(KeyModifiers::ALT)
-            {
-                self.search_query.push(character);
-                self.update_search();
-            }
+            && !key.modifiers.contains(KeyModifiers::ALT)
+        {
+            self.search_query.push(character);
+            self.update_search();
+        }
     }
-
 
     pub(crate) fn open_base_picker(&mut self) {
         self.base_branches = git::list_branches(&self.repo).unwrap_or_default();
@@ -1482,12 +1479,11 @@ impl App {
         }
         if let KeyCode::Char(character) = key.code
             && !key.modifiers.contains(KeyModifiers::CONTROL)
-                && !key.modifiers.contains(KeyModifiers::ALT)
-            {
-                self.rename_input.push(character);
-            }
+            && !key.modifiers.contains(KeyModifiers::ALT)
+        {
+            self.rename_input.push(character);
+        }
     }
-
 
     pub fn poll_watch(&mut self) {
         if !self.config.watch || self.pager || self.outside_repo || self.mode != Mode::Normal {
@@ -1507,7 +1503,12 @@ impl App {
         use std::hash::{Hash, Hasher};
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         let mut paths = vec![self.repo.join(".git/index"), self.repo.join(".git/HEAD")];
-        paths.extend(self.snapshot.files.iter().map(|file| self.repo.join(&file.path)));
+        paths.extend(
+            self.snapshot
+                .files
+                .iter()
+                .map(|file| self.repo.join(&file.path)),
+        );
         for path in paths {
             match std::fs::metadata(&path) {
                 Ok(meta) => {
@@ -1742,8 +1743,7 @@ impl App {
             return;
         }
         if pressed == "Down" || pressed == self.config.key("down") {
-            self.file_pick = (self.file_pick + 1)
-                .min(self.file_matches.len().saturating_sub(1));
+            self.file_pick = (self.file_pick + 1).min(self.file_matches.len().saturating_sub(1));
             return;
         }
         if pressed == "Backspace" {
@@ -1764,12 +1764,12 @@ impl App {
         }
         if let KeyCode::Char(character) = key.code
             && !key.modifiers.contains(KeyModifiers::CONTROL)
-                && !key.modifiers.contains(KeyModifiers::ALT)
-            {
-                self.file_query.push(character);
-                self.file_pick = 0;
-                self.update_file_matches();
-            }
+            && !key.modifiers.contains(KeyModifiers::ALT)
+        {
+            self.file_query.push(character);
+            self.file_pick = 0;
+            self.update_file_matches();
+        }
     }
 
     pub(crate) fn handle_target_picker(&mut self, pressed: &str) {
@@ -1784,8 +1784,8 @@ impl App {
             return;
         }
         if pressed == "Down" || pressed == self.config.key("down") {
-            self.selected_target = (self.selected_target + 1)
-                .min(self.candidates.len().saturating_sub(1));
+            self.selected_target =
+                (self.selected_target + 1).min(self.candidates.len().saturating_sub(1));
             return;
         }
         if pressed == "Enter" || pressed == self.config.key("confirm") {
@@ -1825,10 +1825,18 @@ impl App {
                 "unstage_all" => (PendingCommand::UnstageAll, "unstaging all files"),
                 "pull" => (PendingCommand::Pull, "pulling from upstream"),
                 "push" => (PendingCommand::Push { force: false }, "pushing to origin"),
-                "force_push" => (PendingCommand::Push { force: true }, "force-with-lease pushing to origin"),
+                "force_push" => (
+                    PendingCommand::Push { force: true },
+                    "force-with-lease pushing to origin",
+                ),
                 _ => {
                     if let Some(name) = action.strip_prefix("rename:") {
-                        (PendingCommand::Rename { name: name.to_string() }, "renaming branch")
+                        (
+                            PendingCommand::Rename {
+                                name: name.to_string(),
+                            },
+                            "renaming branch",
+                        )
                     } else if let Some(rest) = action.strip_prefix("discard:") {
                         let (flag, path) = rest.split_once(':').unwrap_or(("0", rest));
                         (
@@ -1846,7 +1854,6 @@ impl App {
             self.queue(command, label);
         }
     }
-
 }
 
 #[cfg(test)]
@@ -1881,10 +1888,18 @@ mod tests {
             vec!["config", "user.email", "t@t"],
             vec!["config", "user.name", "Reviewer"],
         ] {
-            Command::new("git").args(&args).current_dir(&path).status().unwrap();
+            Command::new("git")
+                .args(&args)
+                .current_dir(&path)
+                .status()
+                .unwrap();
         }
         std::fs::write(path.join("a.txt"), "l1\nl2\nl3\nl4\nl5\nl6\n").unwrap();
-        Command::new("git").args(["add", "."]).current_dir(&path).status().unwrap();
+        Command::new("git")
+            .args(["add", "."])
+            .current_dir(&path)
+            .status()
+            .unwrap();
         Command::new("git")
             .args(["commit", "-qm", "seed"])
             .current_dir(&path)
@@ -1976,7 +1991,13 @@ mod tests {
     #[test]
     fn branch_scope_ignores_work_that_landed_on_the_base_after_the_fork() {
         let repo = scratch("scope-merge-base");
-        let git = |args: &[&str]| Command::new("git").args(args).current_dir(&repo).status().unwrap();
+        let git = |args: &[&str]| {
+            Command::new("git")
+                .args(args)
+                .current_dir(&repo)
+                .status()
+                .unwrap()
+        };
         git(&["reset", "-q", "--hard"]);
         git(&["checkout", "-q", "-b", "feature"]);
         std::fs::write(repo.join("b.txt"), "mine\n").unwrap();
@@ -2001,7 +2022,12 @@ mod tests {
         assert!(paths.contains(&"a.txt"));
         assert!(paths.contains(&"b.txt"));
         assert!(!paths.contains(&"c.txt"));
-        assert!(app.snapshot.files.iter().all(|entry| entry.section == Section::Review));
+        assert!(
+            app.snapshot
+                .files
+                .iter()
+                .all(|entry| entry.section == Section::Review)
+        );
         assert!(app.current_doc().is_some());
         app.set_scope(Scope::All);
         assert!(app.snapshot.files.iter().all(|entry| entry.path != "c.txt"));

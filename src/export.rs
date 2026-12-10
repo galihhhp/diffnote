@@ -244,7 +244,9 @@ diff --git a/two.rs b/two.rs\n--- a/two.rs\n+++ b/two.rs\n@@ -1 +1 @@\n-a\n+b\n"
         assert_eq!(map.len(), 2);
         assert!(map.get("one.rs").unwrap().contains("+y"));
         assert!(map.get("two.rs").unwrap().contains("+b"));
-        assert!(map.get("one.rs").unwrap().contains("+y") && !map.get("one.rs").unwrap().contains("+b"));
+        assert!(
+            map.get("one.rs").unwrap().contains("+y") && !map.get("one.rs").unwrap().contains("+b")
+        );
     }
 
     #[test]

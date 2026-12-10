@@ -7,7 +7,7 @@ pub enum SendMode {
     Submit,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Config {
     pub keys: HashMap<String, String>,
     pub send_mode: SendMode,
@@ -102,9 +102,9 @@ fn default_keys() -> HashMap<String, String> {
 
 pub fn default_agents() -> Vec<String> {
     ["pi", "claude"]
-    .iter()
-    .map(|name| name.to_string())
-    .collect()
+        .iter()
+        .map(|name| name.to_string())
+        .collect()
 }
 
 pub fn default_templates() -> HashMap<String, String> {
@@ -158,6 +158,39 @@ fn parse_list(value: &str) -> Vec<String> {
         .collect()
 }
 
+fn parse_bool(
+    value: &str,
+    label: &str,
+    at: usize,
+    current: bool,
+    warnings: &mut Vec<String>,
+) -> bool {
+    if value == "true" {
+        return true;
+    }
+    if value == "false" {
+        return false;
+    }
+    warnings.push(format!(
+        "line {}: {} must be true or false, not {}",
+        at, label, value
+    ));
+    current
+}
+
+fn summarize(warnings: &[String]) -> String {
+    let shown = warnings
+        .iter()
+        .take(3)
+        .cloned()
+        .collect::<Vec<_>>()
+        .join("; ");
+    if warnings.len() > 3 {
+        return format!("{} (+{} more)", shown, warnings.len() - 3);
+    }
+    shown
+}
+
 fn default_clipboard() -> String {
     for program in ["pbcopy", "wl-copy", "xclip", "xsel"] {
         if which(program) {
@@ -182,12 +215,13 @@ fn default_editor() -> String {
 
 fn which(program: &str) -> bool {
     let path = std::env::var("PATH").unwrap_or_default();
-    path.split(':').any(|dir| std::path::Path::new(dir).join(program).is_file())
+    path.split(':')
+        .any(|dir| std::path::Path::new(dir).join(program).is_file())
 }
 
 impl Config {
-    pub fn load() -> (Config, String) {
-        let mut config = Config {
+    fn defaults() -> Config {
+        Config {
             keys: default_keys(),
             send_mode: SendMode::Submit,
             adapters: vec![
@@ -200,10 +234,7 @@ impl Config {
             split: true,
             show_comments: true,
             new_tab_agent: "pi".to_string(),
-            new_tab_command: default_templates()
-                .get("pi")
-                .cloned()
-                .unwrap_or_default(),
+            new_tab_command: default_templates().get("pi").cloned().unwrap_or_default(),
             spawn_command: String::new(),
             generate_command: String::new(),
             generate_harness: "pi".to_string(),
@@ -214,7 +245,11 @@ impl Config {
             editor_command: default_editor(),
             base_branch: "main".to_string(),
             light: false,
-        };
+        }
+    }
+
+    pub fn load() -> (Config, String) {
+        let mut config = Config::defaults();
         let path = config_path();
         let text = match std::fs::read_to_string(&path) {
             Ok(text) => text,
@@ -222,11 +257,19 @@ impl Config {
                 return (
                     config,
                     format!("no config at {}, using defaults", path.display()),
-                )
+                );
             }
         };
+        let mut warnings = config.apply(&text);
+        warnings.extend(config.validate().err());
+        (config, summarize(&warnings))
+    }
+
+    fn apply(&mut self, text: &str) -> Vec<String> {
+        let mut warnings = Vec::new();
         let mut section = String::new();
-        for line in text.lines() {
+        for (index, line) in text.lines().enumerate() {
+            let at = index + 1;
             let line = line.trim();
             if line.is_empty() || line.starts_with('#') {
                 continue;
@@ -236,67 +279,85 @@ impl Config {
                 continue;
             }
             let Some((name, value)) = line.split_once('=') else {
+                warnings.push(format!("line {}: expected name = value", at));
                 continue;
             };
             let name = name.trim();
             let value = parse_value(value);
             if section == "keys" {
-                config.keys.insert(name.to_string(), value.to_string());
+                if !self.keys.contains_key(name) && name != "new_tab" {
+                    warnings.push(format!("line {}: unknown action {}", at, name));
+                    continue;
+                }
+                self.keys.insert(name.to_string(), value);
                 continue;
             }
             if section == "templates" || section == "new_tab_templates" {
-                config
-                    .templates
-                    .insert(name.to_string(), value.to_string());
+                self.templates.insert(name.to_string(), value);
                 continue;
             }
             match name {
-                "send_mode" => {
-                    config.send_mode = if value == "submit" {
-                        SendMode::Submit
-                    } else {
-                        SendMode::Queue
-                    }
+                "send_mode" => match value.as_str() {
+                    "submit" => self.send_mode = SendMode::Submit,
+                    "queue" => self.send_mode = SendMode::Queue,
+                    other => warnings.push(format!(
+                        "line {}: send_mode must be submit or queue, not {}",
+                        at, other
+                    )),
+                },
+                "split" => self.split = parse_bool(&value, name, at, self.split, &mut warnings),
+                "show_comments" => {
+                    self.show_comments =
+                        parse_bool(&value, name, at, self.show_comments, &mut warnings)
                 }
-                "split" => config.split = value == "true",
-                "show_comments" => config.show_comments = value == "true",
                 "agents" => {
                     let list = parse_list(&value);
-                    if !list.is_empty() {
-                        config.agents = list;
+                    if list.is_empty() {
+                        warnings.push(format!("line {}: agents is empty", at));
+                    } else {
+                        self.agents = list;
                     }
                 }
-                "new_tab_agent" => config.new_tab_agent = value.to_string(),
-                "new_tab_command" => config.new_tab_command = value.to_string(),
-                "generate_command" => config.generate_command = value.to_string(),
-                "generate_harness" => config.generate_harness = value.to_string(),
-                "spawn_command" => config.spawn_command = value.to_string(),
-                "notify" => config.notify = value == "true",
-                "watch" => config.watch = value == "true",
-                "clipboard_command" => config.clipboard_command = value.to_string(),
-                "editor_command" => config.editor_command = value.to_string(),
-                "base_branch" => config.base_branch = value.to_string(),
-                "theme" => config.light = value.eq_ignore_ascii_case("light"),
+                "new_tab_agent" => self.new_tab_agent = value.to_string(),
+                "new_tab_command" => self.new_tab_command = value.to_string(),
+                "generate_command" => self.generate_command = value.to_string(),
+                "generate_harness" => self.generate_harness = value.to_string(),
+                "spawn_command" => self.spawn_command = value.to_string(),
+                "notify" => self.notify = parse_bool(&value, name, at, self.notify, &mut warnings),
+                "watch" => self.watch = parse_bool(&value, name, at, self.watch, &mut warnings),
+                "clipboard_command" => self.clipboard_command = value.to_string(),
+                "editor_command" => self.editor_command = value.to_string(),
+                "base_branch" => self.base_branch = value.to_string(),
+                "theme" => {
+                    if value.eq_ignore_ascii_case("light") {
+                        self.light = true;
+                    } else if value.eq_ignore_ascii_case("dark") {
+                        self.light = false;
+                    } else {
+                        warnings.push(format!(
+                            "line {}: theme must be light or dark, not {}",
+                            at, value
+                        ));
+                    }
+                }
                 "adapters" => {
                     let list = parse_list(&value);
-                    if !list.is_empty() {
-                        config.adapters = list;
+                    if list.is_empty() {
+                        warnings.push(format!("line {}: adapters is empty", at));
+                    } else {
+                        self.adapters = list;
                     }
                 }
-                _ => {}
+                _ => warnings.push(format!("line {}: unknown setting {}", at, name)),
             }
         }
-        if let Some(template) = config.templates.get(&config.new_tab_agent).cloned() {
+        if let Some(template) = self.templates.get(&self.new_tab_agent).cloned() {
             let default_pi = default_templates().get("pi").cloned().unwrap_or_default();
-            if config.new_tab_command.is_empty() || config.new_tab_command == default_pi {
-                config.new_tab_command = template;
+            if self.new_tab_command.is_empty() || self.new_tab_command == default_pi {
+                self.new_tab_command = template;
             }
         }
-        let warning = match config.validate() {
-            Ok(()) => String::new(),
-            Err(error) => error,
-        };
-        (config, warning)
+        warnings
     }
 
     pub fn validate(&self) -> Result<(), String> {
@@ -369,5 +430,28 @@ mod tests {
             parse_list(r#"["pi", "claude", "codex"]"#),
             vec!["pi".to_string(), "claude".to_string(), "codex".to_string()]
         );
+    }
+
+    #[test]
+    fn example_config_matches_defaults() {
+        let mut config = Config::defaults();
+        let warnings = config.apply(include_str!("../config.example.toml"));
+        assert!(warnings.is_empty(), "example warnings: {:?}", warnings);
+        assert_eq!(config, Config::defaults());
+    }
+
+    #[test]
+    fn apply_warns_on_typos_and_keeps_defaults() {
+        let mut config = Config::defaults();
+        let warnings = config.apply("[keys]\nnotfy = false\n[general]\nsplit = yes\n");
+        assert_eq!(
+            warnings,
+            vec![
+                "line 2: unknown action notfy".to_string(),
+                "line 4: split must be true or false, not yes".to_string(),
+            ]
+        );
+        assert!(!config.keys.contains_key("notfy"));
+        assert!(config.split);
     }
 }

@@ -216,10 +216,7 @@ fn flush_rows(
         rows.push(SplitRow {
             left: left.map(|(_, cell)| cell.clone()),
             right: right.map(|(_, cell)| cell.clone()),
-            doc_index: left
-                .or(right)
-                .map(|(index, _)| *index)
-                .unwrap_or(0),
+            doc_index: left.or(right).map(|(index, _)| *index).unwrap_or(0),
         });
     }
     removes.clear();
@@ -343,8 +340,10 @@ pub fn pair_word_changes(doc: &DiffDoc) -> HashMap<usize, Vec<(usize, usize)>> {
             let right_text: Vec<char> = doc.lines[right_index].text.chars().collect();
             let left_tokens = tokens(&doc.lines[left_index].text);
             let right_tokens = tokens(&doc.lines[right_index].text);
-            let mut left_changed = changed_tokens(&left_tokens, &right_tokens, &left_text, &right_text);
-            let mut right_changed = changed_tokens(&right_tokens, &left_tokens, &right_text, &left_text);
+            let mut left_changed =
+                changed_tokens(&left_tokens, &right_tokens, &left_text, &right_text);
+            let mut right_changed =
+                changed_tokens(&right_tokens, &left_tokens, &right_text, &left_text);
             if left_changed.is_empty() || right_changed.is_empty() {
                 continue;
             }
@@ -436,11 +435,7 @@ pub fn patch_for_selection(doc: &DiffDoc, start: usize, end: usize) -> Option<St
         patch.push_str(&body);
         used = true;
     }
-    if used {
-        Some(patch)
-    } else {
-        None
-    }
+    if used { Some(patch) } else { None }
 }
 #[cfg(test)]
 mod tests {
@@ -464,7 +459,9 @@ mod tests {
         let patch = patch_for_selection(&doc, remove_index, remove_index + 1).unwrap();
         assert!(patch.contains("+three"));
         assert!(patch.contains("-two"));
-        assert_eq!(patch.lines().filter(|line| line.starts_with("@@")).count(), 1);
+        assert_eq!(
+            patch.lines().filter(|line| line.starts_with("@@")).count(),
+            1
+        );
     }
-
 }

@@ -24,9 +24,8 @@ use std::time::Duration;
 
 fn main() -> Result<()> {
     git::install_tool_path();
-    let mut repo = PathBuf::from(
-        std::env::var("DIFFNOTE_REPO").unwrap_or_else(|_| ".".to_string()),
-    );
+    let mut repo =
+        PathBuf::from(std::env::var("DIFFNOTE_REPO").unwrap_or_else(|_| ".".to_string()));
     let mut session: Option<String> = None;
     let mut block: Option<String> = None;
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -67,10 +66,7 @@ fn main() -> Result<()> {
     let mut terminal = ratatui::init();
     let previous_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
-        let _ = crossterm::execute!(
-            std::io::stdout(),
-            crossterm::event::DisableMouseCapture
-        );
+        let _ = crossterm::execute!(std::io::stdout(), crossterm::event::DisableMouseCapture);
         previous_hook(info);
     }));
     execute!(std::io::stdout(), EnableBracketedPaste)?;
@@ -149,10 +145,7 @@ fn run(
     } else {
         app::App::new(repo, session, block)?
     };
-    crossterm::execute!(
-        std::io::stdout(),
-        crossterm::event::EnableMouseCapture
-    )?;
+    crossterm::execute!(std::io::stdout(), crossterm::event::EnableMouseCapture)?;
     while !app.should_quit {
         app.poll_editor();
         app.poll_tree();
@@ -180,10 +173,7 @@ fn run(
         }
     }
     app.save_session();
-    crossterm::execute!(
-        std::io::stdout(),
-        crossterm::event::DisableMouseCapture
-    )?;
+    crossterm::execute!(std::io::stdout(), crossterm::event::DisableMouseCapture)?;
     Ok(())
 }
 

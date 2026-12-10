@@ -83,7 +83,6 @@ impl Session {
         paths.insert(path.to_string());
         true
     }
-
 }
 
 #[cfg(test)]
@@ -98,7 +97,10 @@ mod tests {
         assert!(!session.is_reviewed("abc..def", "src/b.rs"));
         let text = serde_json::to_string(&session).unwrap();
         let parsed: Session = serde_json::from_str(&text).unwrap();
-        assert_eq!(parsed.reviewed.get("abc..def").map(|paths| paths.len()), Some(1));
+        assert_eq!(
+            parsed.reviewed.get("abc..def").map(|paths| paths.len()),
+            Some(1)
+        );
     }
 
     #[test]
@@ -106,6 +108,11 @@ mod tests {
         let mut session = Session::default();
         session.toggle_reviewed("k", "a.rs");
         assert!(!session.toggle_reviewed("k", "a.rs"));
-        assert!(session.reviewed.get("k").is_none_or(|paths| paths.is_empty()));
+        assert!(
+            session
+                .reviewed
+                .get("k")
+                .is_none_or(|paths| paths.is_empty())
+        );
     }
 }

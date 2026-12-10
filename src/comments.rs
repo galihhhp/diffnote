@@ -131,16 +131,15 @@ impl CommentStore {
             .collect()
     }
 
-
     pub fn for_line(&self, path: &str, line_no: usize) -> Vec<&Comment> {
         self.items
             .iter()
             .filter(|comment| {
                 comment.path == path
                     && (comment.line_no == line_no
-                        || comment
-                            .end_line
-                            .is_some_and(|end| (comment.line_no.min(end)..=comment.line_no.max(end)).contains(&line_no)))
+                        || comment.end_line.is_some_and(|end| {
+                            (comment.line_no.min(end)..=comment.line_no.max(end)).contains(&line_no)
+                        }))
             })
             .collect()
     }
@@ -197,15 +196,13 @@ impl CommentStore {
             }
             blocks.push(block);
         }
-        blocks.push("Make the requested changes and answer any questions. Reply per item.".to_string());
+        blocks.push(
+            "Make the requested changes and answer any questions. Reply per item.".to_string(),
+        );
         format!("{}\n", blocks.join("\n\n"))
     }
 
-    pub fn reanchor(
-        &mut self,
-        docs: &HashMap<String, DiffDoc>,
-        hashes: &HashMap<String, String>,
-    ) {
+    pub fn reanchor(&mut self, docs: &HashMap<String, DiffDoc>, hashes: &HashMap<String, String>) {
         for comment in &mut self.items {
             let key = format!("{}:{}", comment.path, comment.section.tag());
             let Some(new_hash) = hashes.get(&key) else {
@@ -255,7 +252,8 @@ impl CommentStore {
     pub fn load(repo: &Path) -> CommentStore {
         let path = repo.join(".diffnote/comments.json");
         let legacy = repo.join(".reviewr/comments.json");
-        let Ok(text) = std::fs::read_to_string(&path).or_else(|_| std::fs::read_to_string(&legacy)) else {
+        let Ok(text) = std::fs::read_to_string(&path).or_else(|_| std::fs::read_to_string(&legacy))
+        else {
             return CommentStore::default();
         };
         let Ok(mut store) = serde_json::from_str::<CommentStore>(&text) else {
@@ -314,7 +312,11 @@ mod tests {
         assert!(payload.contains("1. a.rs:4-6"));
         assert!(payload.contains("│ let y = 2;"));
         assert!(payload.contains("│ Comment: rename this"));
-        assert!(payload.ends_with("Make the requested changes and answer any questions. Reply per item.\n"));
+        assert!(
+            payload.ends_with(
+                "Make the requested changes and answer any questions. Reply per item.\n"
+            )
+        );
     }
 
     #[test]
@@ -348,7 +350,10 @@ mod tests {
         let mut docs = HashMap::new();
         docs.insert(format!("a.rs:{}", Section::Unstaged.tag()), doc);
         let mut hashes = HashMap::new();
-        hashes.insert(format!("a.rs:{}", Section::Unstaged.tag()), "different".to_string());
+        hashes.insert(
+            format!("a.rs:{}", Section::Unstaged.tag()),
+            "different".to_string(),
+        );
         store.reanchor(&docs, &hashes);
         assert!(store.items[0].addressed);
         assert_eq!(store.unresolved().len(), 0);

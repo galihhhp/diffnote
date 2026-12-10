@@ -41,9 +41,6 @@ impl App {
         );
     }
 
-
-
-
     pub(crate) fn reject_bulk_index_op(&mut self, action: &str) -> bool {
         let conflicts = git::conflict_count(&self.repo);
         if conflicts == 0 {
@@ -100,7 +97,11 @@ impl App {
                 return;
             }
             let patch = self.docs.get(&key).and_then(|doc| {
-                let index = doc.lines.get(self.cursor).map(|line| line.hunk).unwrap_or(0);
+                let index = doc
+                    .lines
+                    .get(self.cursor)
+                    .map(|line| line.hunk)
+                    .unwrap_or(0);
                 crate::diff::patch_for_hunk(doc, index)
             });
             let Some(patch) = patch else {
@@ -151,7 +152,8 @@ impl App {
             return;
         }
         if entry.section == Section::Unmerged {
-            self.status = "resolve the conflict first (ga marks it resolved, gx aborts)".to_string();
+            self.status =
+                "resolve the conflict first (ga marks it resolved, gx aborts)".to_string();
             return;
         }
         self.confirm_action = Some(format!("discard:{}:{}", untracked as u8, entry.path));
@@ -173,7 +175,6 @@ impl App {
         self.input.clear();
         self.confirm_action = None;
     }
-
 
     pub(crate) fn open_stash_title(&mut self) {
         self.input.clear();
@@ -235,6 +236,4 @@ impl App {
             }
         }
     }
-
 }
-

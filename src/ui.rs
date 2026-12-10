@@ -3,13 +3,13 @@ use crate::config::SendMode;
 use crate::diff::{DiffDoc, LineKind, SplitCell, SplitRow};
 use crate::git::Section;
 use crate::theme::Theme;
+use ratatui::Frame;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{
     Block, BorderType, Borders, Clear, List, ListItem, ListState, Paragraph, Wrap,
 };
-use ratatui::Frame;
 
 fn span_width(spans: &[Span]) -> usize {
     spans.iter().map(|span| span.content.chars().count()).sum()
@@ -22,7 +22,10 @@ fn fit_segments(
     t: &Theme,
 ) -> Vec<Span<'static>> {
     loop {
-        let total: usize = segments.iter().map(|(_, spans)| span_width(spans)).sum::<usize>()
+        let total: usize = segments
+            .iter()
+            .map(|(_, spans)| span_width(spans))
+            .sum::<usize>()
             + separator.chars().count() * segments.len().saturating_sub(1);
         if total <= width || segments.len() <= 1 {
             break;
@@ -43,7 +46,10 @@ fn fit_segments(
     let mut spans = Vec::new();
     for (index, (_, group)) in segments.into_iter().enumerate() {
         if index > 0 {
-            spans.push(Span::styled(separator.to_string(), Style::default().fg(t.dim)));
+            spans.push(Span::styled(
+                separator.to_string(),
+                Style::default().fg(t.dim),
+            ));
         }
         spans.extend(group);
     }
@@ -146,9 +152,7 @@ fn footer_hint<'a>(keys: &[(&str, &str)], accent: Color, t: &Theme) -> Line<'a> 
         }
         spans.push(Span::styled(
             format!(" {} ", key),
-            Style::default()
-                .fg(accent)
-                .add_modifier(Modifier::BOLD),
+            Style::default().fg(accent).add_modifier(Modifier::BOLD),
         ));
         spans.push(Span::styled(
             format!(" {}", label),
@@ -198,18 +202,12 @@ fn selected_range(app: &App, index: usize) -> bool {
 
 fn prefix_style(kind: LineKind, t: &Theme) -> Style {
     match kind {
-        LineKind::Add => Style::default()
-            .fg(t.ok)
-            .add_modifier(Modifier::BOLD),
-        LineKind::Remove => Style::default()
-            .fg(t.danger)
-            .add_modifier(Modifier::BOLD),
+        LineKind::Add => Style::default().fg(t.ok).add_modifier(Modifier::BOLD),
+        LineKind::Remove => Style::default().fg(t.danger).add_modifier(Modifier::BOLD),
         LineKind::Hunk => Style::default().fg(t.accent),
         LineKind::Header => Style::default().fg(t.dim),
         LineKind::Context => Style::default().fg(t.dim),
-        LineKind::Conflict => Style::default()
-            .fg(t.warn)
-            .add_modifier(Modifier::BOLD),
+        LineKind::Conflict => Style::default().fg(t.warn).add_modifier(Modifier::BOLD),
     }
 }
 
@@ -246,7 +244,10 @@ fn emphasis_spans(
         cursor = cursor.max(end);
     }
     if cursor < chars.len() {
-        spans.push(Span::styled(chars[cursor..].iter().collect::<String>(), style));
+        spans.push(Span::styled(
+            chars[cursor..].iter().collect::<String>(),
+            style,
+        ));
     }
     spans
 }
@@ -268,12 +269,13 @@ fn text_spans(
     }
     if kind == LineKind::Context
         && let Some(tokens) = app.tokens.get(key).and_then(|lines| lines.get(index))
-            && !tokens.is_empty() {
-                return tokens
-                    .iter()
-                    .map(|(chunk, color)| Span::styled(chunk.clone(), style.fg(*color)))
-                    .collect();
-            }
+        && !tokens.is_empty()
+    {
+        return tokens
+            .iter()
+            .map(|(chunk, color)| Span::styled(chunk.clone(), style.fg(*color)))
+            .collect();
+    }
     vec![Span::styled(text.to_string(), style)]
 }
 
@@ -287,9 +289,7 @@ fn blame_span(app: &App) -> Option<Span<'static>> {
     }
     Some(Span::styled(
         text,
-        Style::default()
-            .fg(t.dim)
-            .add_modifier(Modifier::ITALIC),
+        Style::default().fg(t.dim).add_modifier(Modifier::ITALIC),
     ))
 }
 
@@ -341,9 +341,7 @@ fn split_cell_line(
         "  ".to_string()
     };
     let badge_style = if mark_count > 0 {
-        Style::default()
-            .fg(t.warn)
-            .add_modifier(Modifier::BOLD)
+        Style::default().fg(t.warn).add_modifier(Modifier::BOLD)
     } else {
         Style::default()
     };
@@ -373,7 +371,9 @@ fn split_cell_line(
         prefix_span_style = prefix_span_style.add_modifier(Modifier::BOLD | Modifier::UNDERLINED);
     }
     if selected_range(app, doc_index) {
-        prefix_span_style = prefix_span_style.bg(t.select_bg).add_modifier(Modifier::BOLD);
+        prefix_span_style = prefix_span_style
+            .bg(t.select_bg)
+            .add_modifier(Modifier::BOLD);
     }
     let mut spans = vec![
         Span::styled(badge, badge_style),
@@ -395,7 +395,12 @@ fn split_cell_line(
     Line::from(spans)
 }
 
-fn split_panes(app: &App, doc: &DiffDoc, rows: &[SplitRow], key: &str) -> (Vec<Line<'static>>, Vec<Line<'static>>) {
+fn split_panes(
+    app: &App,
+    doc: &DiffDoc,
+    rows: &[SplitRow],
+    key: &str,
+) -> (Vec<Line<'static>>, Vec<Line<'static>>) {
     let mut left = Vec::new();
     let mut right = Vec::new();
     let emphasis = crate::diff::pair_word_changes(doc);
@@ -407,15 +412,15 @@ fn split_panes(app: &App, doc: &DiffDoc, rows: &[SplitRow], key: &str) -> (Vec<L
             .or(row.right.as_ref())
             .and_then(|cell| cell.number)
             .unwrap_or(0);
-        let mark_count = app
-            .comments
-            .for_line(&doc.path, number)
-            .len();
+        let mark_count = app.comments.for_line(&doc.path, number).len();
         left.push(split_cell_line(
             app,
             key,
             row.doc_index,
-            row.left.as_ref().map(|cell| cell.index).unwrap_or(row.doc_index),
+            row.left
+                .as_ref()
+                .map(|cell| cell.index)
+                .unwrap_or(row.doc_index),
             row.left.as_ref(),
             highlight,
             mark_count,
@@ -426,7 +431,10 @@ fn split_panes(app: &App, doc: &DiffDoc, rows: &[SplitRow], key: &str) -> (Vec<L
             app,
             key,
             row.doc_index,
-            row.right.as_ref().map(|cell| cell.index).unwrap_or(row.doc_index),
+            row.right
+                .as_ref()
+                .map(|cell| cell.index)
+                .unwrap_or(row.doc_index),
             row.right.as_ref(),
             highlight,
             mark_count,
@@ -439,8 +447,7 @@ fn split_panes(app: &App, doc: &DiffDoc, rows: &[SplitRow], key: &str) -> (Vec<L
 
 fn diff_lines(app: &App, doc: &DiffDoc, key: &str) -> Vec<Line<'static>> {
     let t = app.theme();
-    let hits: std::collections::HashSet<usize> =
-        app.search_hits.iter().copied().collect();
+    let hits: std::collections::HashSet<usize> = app.search_hits.iter().copied().collect();
     let emphasis = crate::diff::pair_word_changes(doc);
     doc.lines
         .iter()
@@ -484,9 +491,7 @@ fn diff_lines(app: &App, doc: &DiffDoc, key: &str) -> Vec<Line<'static>> {
                 "  ".to_string()
             };
             let badge_style = if mark_count > 0 {
-                Style::default()
-                    .fg(t.warn)
-                    .add_modifier(Modifier::BOLD)
+                Style::default().fg(t.warn).add_modifier(Modifier::BOLD)
             } else {
                 Style::default()
             };
@@ -505,11 +510,9 @@ fn diff_lines(app: &App, doc: &DiffDoc, key: &str) -> Vec<Line<'static>> {
             let mut prefix_span_style = prefix_style(line.kind, &t);
             if index == app.cursor {
                 style = style.add_modifier(Modifier::BOLD | Modifier::UNDERLINED);
-                number_style = Style::default()
-                    .fg(t.muted)
-                    .add_modifier(Modifier::BOLD);
-                prefix_span_style = prefix_style(line.kind, &t)
-                    .add_modifier(Modifier::BOLD | Modifier::UNDERLINED);
+                number_style = Style::default().fg(t.muted).add_modifier(Modifier::BOLD);
+                prefix_span_style =
+                    prefix_style(line.kind, &t).add_modifier(Modifier::BOLD | Modifier::UNDERLINED);
             }
             if selected_range(app, index) {
                 style = style.bg(t.select_bg).add_modifier(Modifier::BOLD);
@@ -530,7 +533,9 @@ fn diff_lines(app: &App, doc: &DiffDoc, key: &str) -> Vec<Line<'static>> {
                 line.kind,
                 emphasis.get(&index),
             ));
-            if index == app.cursor && let Some(span) = blame_span(app) {
+            if index == app.cursor
+                && let Some(span) = blame_span(app)
+            {
                 spans.push(span);
             }
             Line::from(spans)
@@ -576,10 +581,7 @@ fn draw_files(frame: &mut Frame, app: &App, area: Rect) {
                     },
                 ),
                 Span::raw(" "),
-                Span::styled(
-                    "▌",
-                    Style::default().fg(color).add_modifier(Modifier::BOLD),
-                ),
+                Span::styled("▌", Style::default().fg(color).add_modifier(Modifier::BOLD)),
                 Span::raw(" "),
                 Span::styled(
                     format!("{:>2}", entry.status),
@@ -600,9 +602,7 @@ fn draw_files(frame: &mut Frame, app: &App, area: Rect) {
             if comment_count > 0 {
                 spans.push(Span::styled(
                     format!("  ◆{}", comment_count),
-                    Style::default()
-                        .fg(t.warn)
-                        .add_modifier(Modifier::BOLD),
+                    Style::default().fg(t.warn).add_modifier(Modifier::BOLD),
                 ));
             }
             ListItem::new(Line::from(spans))
@@ -625,7 +625,10 @@ fn draw_files(frame: &mut Frame, app: &App, area: Rect) {
     let title = if vs_base > 0 {
         format!("Files  {} vs base", vs_base)
     } else if conflicts > 0 {
-        format!("Files  +{} ~{} ?{} !{}", staged, unstaged, untracked, conflicts)
+        format!(
+            "Files  +{} ~{} ?{} !{}",
+            staged, unstaged, untracked, conflicts
+        )
     } else {
         format!("Files  +{} ~{} ?{}", staged, unstaged, untracked)
     };
@@ -659,16 +662,17 @@ fn draw_diff(frame: &mut Frame, app: &App, area: Rect) {
         Some(entry) => entry.section.title().to_string(),
         None => "Diff".to_string(),
     };
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .title(if app.split {
-            format!("{} [{}]  |  OLD  /  NEW", doc.path, section)
-        } else {
-            format!("{} [{}]", doc.path, section)
-        });
+    let block = Block::default().borders(Borders::ALL).title(if app.split {
+        format!("{} [{}]  |  OLD  /  NEW", doc.path, section)
+    } else {
+        format!("{} [{}]", doc.path, section)
+    });
     let inner = block.inner(area);
     frame.render_widget(block, area);
-    let key = app.current_file().map(crate::app::doc_key).unwrap_or_default();
+    let key = app
+        .current_file()
+        .map(crate::app::doc_key)
+        .unwrap_or_default();
     let mut offset = app.cursor.saturating_sub(inner.height as usize / 2) as u16;
     if app.split {
         let rows = crate::diff::split_rows(doc);
@@ -705,7 +709,6 @@ fn draw_diff(frame: &mut Frame, app: &App, area: Rect) {
         frame.render_widget(paragraph, inner);
     }
 }
-
 
 fn draw_stashes(frame: &mut Frame, app: &App, area: Rect) {
     let t = app.theme();
@@ -751,11 +754,7 @@ fn draw_stashes(frame: &mut Frame, app: &App, area: Rect) {
     let paragraph = Paragraph::new(lines).block(
         Block::default()
             .borders(Borders::ALL)
-            .border_style(Style::default().fg(if focused {
-                t.accent
-            } else {
-                t.dim
-            }))
+            .border_style(Style::default().fg(if focused { t.accent } else { t.dim }))
             .title(format!("Stash ({})", app.stashes.len())),
     );
     frame.render_widget(paragraph, area);
@@ -823,22 +822,13 @@ fn draw_comments(frame: &mut Frame, app: &App, area: Rect) {
     let paragraph = Paragraph::new(lines).block(
         Block::default()
             .borders(Borders::ALL)
-            .border_style(Style::default().fg(if focused {
-                t.accent
-            } else {
-                t.dim
-            }))
+            .border_style(Style::default().fg(if focused { t.accent } else { t.dim }))
             .title(title),
     );
     frame.render_widget(paragraph, area);
 }
 
-
-fn footer_row(
-    groups: &[(&str, Vec<(&str, &str)>)],
-    width: usize,
-    t: &Theme,
-) -> Vec<Span<'static>> {
+fn footer_row(groups: &[(&str, Vec<(&str, &str)>)], width: usize, t: &Theme) -> Vec<Span<'static>> {
     let separator = "  │  ";
     let mut spans: Vec<Span<'static>> = Vec::new();
     let mut used = 0usize;
@@ -854,10 +844,8 @@ fn footer_row(
         let mut group_width = label_text.chars().count() + 1;
         for (index, (key, description)) in items.iter().enumerate() {
             let lead = if index == 0 { "" } else { " · " };
-            let item_width = lead.chars().count()
-                + key.chars().count()
-                + 1
-                + description.chars().count();
+            let item_width =
+                lead.chars().count() + key.chars().count() + 1 + description.chars().count();
             let gap = if spans.is_empty() {
                 0
             } else {
@@ -892,7 +880,6 @@ fn footer_row(
     spans
 }
 
-
 fn draw_footer(frame: &mut Frame, app: &App, area: Rect) {
     let t = app.theme();
     let c = &app.config;
@@ -915,14 +902,8 @@ fn draw_footer(frame: &mut Frame, app: &App, area: Rect) {
         (c.key("focus_comments"), "notes"),
         (c.key("resend_comments"), "resend"),
     ];
-    let git_ops = vec![
-        ("g", "git menu"),
-        (c.key("refresh"), "refresh"),
-    ];
-    let line_info = vec![
-        (c.key("blame"), "blame"),
-        (c.key("commit_info"), "commit"),
-    ];
+    let git_ops = vec![("g", "git menu"), (c.key("refresh"), "refresh")];
+    let line_info = vec![(c.key("blame"), "blame"), (c.key("commit_info"), "commit")];
     let agent = vec![
         (c.key("send"), "send"),
         (c.key("pick_target"), "target"),
@@ -939,13 +920,14 @@ fn draw_footer(frame: &mut Frame, app: &App, area: Rect) {
         (c.key("quit"), "quit"),
     ];
     let width = area.width as usize;
-    let row1 = footer_row(
-        &[("NAV", nav), ("REVIEW", review)],
-        width,
-        &t,
-    );
+    let row1 = footer_row(&[("NAV", nav), ("REVIEW", review)], width, &t);
     let row2 = footer_row(
-        &[("AGENT", agent), ("VIEW", view), ("GIT", git_ops), ("LINE", line_info)],
+        &[
+            ("AGENT", agent),
+            ("VIEW", view),
+            ("GIT", git_ops),
+            ("LINE", line_info),
+        ],
         width,
         &t,
     );
@@ -965,16 +947,12 @@ fn draw_footer(frame: &mut Frame, app: &App, area: Rect) {
             Style::default().fg(t.dim),
         ));
     }
-    let footer = Paragraph::new(vec![
-        Line::from(row1),
-        Line::from(row2),
-        Line::from(detail),
-    ])
-    .block(
-        Block::default()
-            .borders(Borders::TOP)
-            .border_style(Style::default().fg(t.dim)),
-    );
+    let footer = Paragraph::new(vec![Line::from(row1), Line::from(row2), Line::from(detail)])
+        .block(
+            Block::default()
+                .borders(Borders::TOP)
+                .border_style(Style::default().fg(t.dim)),
+        );
     frame.render_widget(footer, area);
 }
 
@@ -1005,9 +983,7 @@ fn draw_overlay(frame: &mut Frame, app: &App) {
         .border_style(Style::default().fg(accent))
         .title(Line::from(Span::styled(
             title,
-            Style::default()
-                .fg(accent)
-                .add_modifier(Modifier::BOLD),
+            Style::default().fg(accent).add_modifier(Modifier::BOLD),
         )))
         .style(Style::default());
     let inner = block.inner(area);
@@ -1024,10 +1000,7 @@ fn draw_overlay(frame: &mut Frame, app: &App) {
             height: body_height,
             ..inner
         };
-        frame.render_widget(
-            Paragraph::new(lines).wrap(Wrap { trim: false }),
-            body_area,
-        );
+        frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), body_area);
         if inner.height > 1 {
             let footer_area = Rect {
                 y: inner.y + body_height,
@@ -1085,14 +1058,14 @@ pub fn draw(frame: &mut Frame, app: &App) {
     } else {
         let (text, color) = if !app.branch_state.base_exists {
             (
-                format!("{} ⚠ {} missing", app.branch_state.current, app.branch_state.base),
+                format!(
+                    "{} ⚠ {} missing",
+                    app.branch_state.current, app.branch_state.base
+                ),
                 t.warn,
             )
         } else if app.branch_state.updated {
-            (
-                format!("{} ✓ up to date", app.branch_state.current),
-                t.ok,
-            )
+            (format!("{} ✓ up to date", app.branch_state.current), t.ok)
         } else {
             (
                 format!(
@@ -1113,10 +1086,7 @@ pub fn draw(frame: &mut Frame, app: &App) {
             )],
         ));
     }
-    segments.push((
-        1,
-        vec![Span::styled(view, Style::default().fg(t.accent))],
-    ));
+    segments.push((1, vec![Span::styled(view, Style::default().fg(t.accent))]));
     segments.push((
         3,
         vec![Span::styled(
@@ -1170,10 +1140,7 @@ pub fn draw(frame: &mut Frame, app: &App) {
             .split(chunks[1]);
         let columns = Layout::default()
             .direction(Direction::Horizontal)
-            .constraints([
-                Constraint::Percentage(60),
-                Constraint::Percentage(40),
-            ])
+            .constraints([Constraint::Percentage(60), Constraint::Percentage(40)])
             .split(rows[1]);
         draw_comments(frame, app, columns[0]);
         draw_stashes(frame, app, columns[1]);
@@ -1185,10 +1152,7 @@ pub fn draw(frame: &mut Frame, app: &App) {
         View::Git => {
             let columns = Layout::default()
                 .direction(Direction::Horizontal)
-                .constraints([
-                    Constraint::Percentage(26),
-                    Constraint::Percentage(74),
-                ])
+                .constraints([Constraint::Percentage(26), Constraint::Percentage(74)])
                 .split(body);
             draw_files(frame, app, columns[0]);
             draw_diff(frame, app, columns[1]);
@@ -1196,20 +1160,12 @@ pub fn draw(frame: &mut Frame, app: &App) {
         View::Review => draw_diff(frame, app, body),
     }
     draw_footer(frame, app, chunks[2]);
-    if app.mode != Mode::Normal
-        && app.mode != Mode::CommentPanel
-    {
+    if app.mode != Mode::Normal && app.mode != Mode::CommentPanel {
         draw_overlay(frame, app);
     }
 }
 
-pub(crate) const GIT_GROUPS: [&str; 5] = [
-    "Staging",
-    "Commit & branch",
-    "Remote",
-    "Stash",
-    "Other",
-];
+pub(crate) const GIT_GROUPS: [&str; 5] = ["Staging", "Commit & branch", "Remote", "Stash", "Other"];
 
 pub(crate) fn git_group(action: &str) -> usize {
     match action {
@@ -1262,7 +1218,11 @@ mod tests {
         for width in [80u16, 60, 45] {
             let buffer = render_at(&app, width, 24);
             let header = row_text(&buffer, 0);
-            assert_eq!(header.chars().count(), width as usize, "width {width}: {header:?}");
+            assert_eq!(
+                header.chars().count(),
+                width as usize,
+                "width {width}: {header:?}"
+            );
             assert!(header.contains("diffnote") || !header.is_empty());
         }
     }
@@ -1274,8 +1234,15 @@ mod tests {
             let buffer = render_at(&app, width, 24);
             for row in 21..24 {
                 let text = row_text(&buffer, row);
-                assert_eq!(text.chars().count(), width as usize, "width {width}: {text:?}");
-                assert!(!text.trim_end().ends_with('·'), "width {width}: dangling separator {text:?}");
+                assert_eq!(
+                    text.chars().count(),
+                    width as usize,
+                    "width {width}: {text:?}"
+                );
+                assert!(
+                    !text.trim_end().ends_with('·'),
+                    "width {width}: dangling separator {text:?}"
+                );
             }
         }
     }
@@ -1305,10 +1272,7 @@ mod tests {
         app.blame = Some(blame());
         let rows = split_rows(&doc);
         let (_, right) = split_panes(&app, &doc, &rows, &key);
-        let pane_row = rows
-            .iter()
-            .position(|row| row.doc_index == cursor)
-            .unwrap();
+        let pane_row = rows.iter().position(|row| row.doc_index == cursor).unwrap();
         assert!(
             right[pane_row]
                 .spans

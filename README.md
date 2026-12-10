@@ -11,12 +11,17 @@ Works in any terminal. Agent delivery works through Rex, tmux, a filesystem inbo
 ## Install
 
 ```sh
-git clone git@github.com:galihhhp/diffnote.git
-cd diffnote
-cargo install --path .
+```sh
+curl --proto '=https' --tlsv1.2 -LsSf https://github.com/galihhhp/diffnote/releases/latest/download/diffnote-installer.sh | sh
 ```
 
-Or install straight from GitHub:
+Or with Homebrew:
+
+```sh
+brew install galihhhp/tap/diffnote
+```
+
+Every release ships prebuilt binaries for macOS (Apple Silicon and Intel) and Linux (x86_64 and aarch64), so no Rust toolchain is needed. To build from source instead:
 
 ```sh
 cargo install --git https://github.com/galihhhp/diffnote.git
@@ -192,7 +197,7 @@ claude = 'claude "Please address the review comments in {file}"'
 All git command keys start with `g` (like `gc` for commit). Press `g` to open the menu, then the second key. `gB` opens a list of local branches to pick the base for this session; the header updates immediately. `gn` prompts for a new name and renames the current local branch. `gl` runs `git pull`, `gp` runs `git push -u origin HEAD`, and `gP` runs `git push -u origin HEAD --force-with-lease`. All of them ask for confirmation first. `gP` uses a red warning because it can rewrite remote history. Every git command shows a loading overlay while it runs, then the command output. `gp` and `gP` refuse to run on a detached HEAD.
 
 
-Unknown keys are ignored. Duplicate key bindings produce a warning in the status line.
+Unknown settings, unknown action names under `[keys]`, and values that are not `true` or `false` produce a warning in the status line with the line number, and the default stays. Duplicate key bindings warn too.
 
 ## Line selection and range comments
 

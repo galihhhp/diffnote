@@ -1,7 +1,7 @@
 use crate::app::*;
 use crate::comments::{CommentStore, Draft, Side};
 use crate::config::SendMode;
-use crate::diff::{patch_for_selection, DiffDoc, LineKind};
+use crate::diff::{DiffDoc, LineKind, patch_for_selection};
 use crate::git::{self, Section};
 use crate::transport::{self, Target};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -42,7 +42,6 @@ impl App {
         };
     }
 
-
     pub(crate) fn focus_comments(&mut self) {
         if self.comments.items.is_empty() {
             self.status = "no comments yet".to_string();
@@ -52,10 +51,8 @@ impl App {
             self.comment_pick = 0;
         }
         self.mode = Mode::CommentPanel;
-        self.status = "comments: j/k select, m edit, d delete, Enter jump, Esc back"
-            .to_string();
+        self.status = "comments: j/k select, m edit, d delete, Enter jump, Esc back".to_string();
     }
-
 
     pub(crate) fn handle_comment_panel(&mut self, pressed: &str) {
         if pressed == "Esc"
@@ -103,7 +100,9 @@ impl App {
         if pressed == self.config.key("delete") {
             self.comments.items.retain(|item| item.id != comment.id);
             let _ = self.comments.save(&self.repo);
-            self.comment_pick = self.comment_pick.min(self.comments.items.len().saturating_sub(1));
+            self.comment_pick = self
+                .comment_pick
+                .min(self.comments.items.len().saturating_sub(1));
             self.status = "comment deleted".to_string();
             if self.comments.items.is_empty() {
                 self.mode = Mode::Normal;
@@ -112,7 +111,6 @@ impl App {
         }
         self.handle_normal(pressed);
     }
-
 
     pub(crate) fn open_comment(&mut self) {
         let Some(entry) = self.current_file().cloned() else {
@@ -196,12 +194,12 @@ impl App {
             return;
         }
         self.candidates = transport::candidates(
-                &self.repo,
-                &self.config.adapters,
-                &self.config.agents,
-                &self.config.new_tab_agent,
-                &self.config.spawn_command,
-            );
+            &self.repo,
+            &self.config.adapters,
+            &self.config.agents,
+            &self.config.new_tab_agent,
+            &self.config.spawn_command,
+        );
         if self.candidates.is_empty() {
             self.status = "no agent detected; copy with y".to_string();
             return;
@@ -300,12 +298,11 @@ impl App {
         }
     }
 
-
     pub(crate) fn is_newline_key(key: KeyEvent) -> bool {
         match key.code {
-            KeyCode::Enter => key.modifiers.intersects(
-                KeyModifiers::SHIFT | KeyModifiers::ALT | KeyModifiers::CONTROL,
-            ),
+            KeyCode::Enter => key
+                .modifiers
+                .intersects(KeyModifiers::SHIFT | KeyModifiers::ALT | KeyModifiers::CONTROL),
             KeyCode::Char('j') => key.modifiers.contains(KeyModifiers::CONTROL),
             KeyCode::Char('\n') | KeyCode::Char('\r') => true,
             _ => false,
@@ -334,7 +331,8 @@ impl App {
                 "3" => Some(2),
                 _ => None,
             };
-            if let Some(candidate) = picked.and_then(|index| self.commit_candidates.get(index).cloned())
+            if let Some(candidate) =
+                picked.and_then(|index| self.commit_candidates.get(index).cloned())
             {
                 self.input = candidate;
                 self.commit_candidates.clear();
@@ -360,10 +358,11 @@ impl App {
             return;
         }
         if let KeyCode::Char(character) = key.code
-            && !key.modifiers.contains(KeyModifiers::CONTROL) {
-                self.input.push(character);
-                return;
-            }
+            && !key.modifiers.contains(KeyModifiers::CONTROL)
+        {
+            self.input.push(character);
+            return;
+        }
         if pressed != "Enter" && pressed != self.config.key("confirm") {
             return;
         }
@@ -381,11 +380,12 @@ impl App {
                 return;
             }
             if let Some(draft) = self.pending_comment.take()
-                && !self.input.trim().is_empty() {
-                    self.comments.add(draft, self.input.trim().to_string());
-                    let _ = self.comments.save(&self.repo);
-                    self.status = "comment added".to_string();
-                }
+                && !self.input.trim().is_empty()
+            {
+                self.comments.add(draft, self.input.trim().to_string());
+                let _ = self.comments.save(&self.repo);
+                self.status = "comment added".to_string();
+            }
             self.mode = Mode::Normal;
             self.input.clear();
             self.session.draft = None;
@@ -411,7 +411,6 @@ impl App {
         self.do_commit(message);
     }
 
-
     pub(crate) fn start_visual(&mut self) {
         let Some(doc) = self.current_doc() else {
             self.status = "no diff to select".to_string();
@@ -423,15 +422,21 @@ impl App {
                 .is_some_and(|line| !matches!(line.kind, LineKind::Header | LineKind::Hunk))
         };
         if !content(self.cursor)
-            && let Some(index) = (self.cursor..doc.lines.len()).find(|index| content(*index)) {
-                self.cursor = index;
-            }
+            && let Some(index) = (self.cursor..doc.lines.len()).find(|index| content(*index))
+        {
+            self.cursor = index;
+        }
         self.visual_anchor = Some(self.cursor);
         self.mode = Mode::Visual;
         self.selection_status();
     }
 
-    pub(crate) fn range_details(&self, doc: &DiffDoc, anchor: usize, cursor: usize) -> (Option<usize>, Vec<String>) {
+    pub(crate) fn range_details(
+        &self,
+        doc: &DiffDoc,
+        anchor: usize,
+        cursor: usize,
+    ) -> (Option<usize>, Vec<String>) {
         let low = anchor.min(cursor);
         let high = anchor.max(cursor);
         let mut numbers = Vec::new();
@@ -457,7 +462,9 @@ impl App {
             return;
         };
         let low = anchor.min(self.cursor);
-        let high = anchor.max(self.cursor).min(doc.lines.len().saturating_sub(1));
+        let high = anchor
+            .max(self.cursor)
+            .min(doc.lines.len().saturating_sub(1));
         let mut numbers = Vec::new();
         for line in &doc.lines[low..=high] {
             if matches!(line.kind, LineKind::Header | LineKind::Hunk) {
@@ -479,7 +486,10 @@ impl App {
     }
 
     pub(crate) fn handle_visual(&mut self, pressed: &str) {
-        if pressed == "Esc" || pressed == self.config.key("cancel") || pressed == self.config.key("visual_select") {
+        if pressed == "Esc"
+            || pressed == self.config.key("cancel")
+            || pressed == self.config.key("visual_select")
+        {
             self.visual_anchor = None;
             self.mode = Mode::Normal;
             return;
@@ -499,7 +509,10 @@ impl App {
                 let end = self.cursor;
                 self.visual_anchor = None;
                 self.mode = Mode::Normal;
-                self.queue(PendingCommand::ApplySelection { start: anchor, end }, "staging selected lines");
+                self.queue(
+                    PendingCommand::ApplySelection { start: anchor, end },
+                    "staging selected lines",
+                );
             }
             return;
         }
@@ -529,7 +542,9 @@ impl App {
             self.status = "selection has no changed lines".to_string();
             return;
         };
-        self.report(git::stage_patch(&self.repo, &patch, true), "selected lines staged");
+        self.report(
+            git::stage_patch(&self.repo, &patch, true),
+            "selected lines staged",
+        );
     }
-
 }

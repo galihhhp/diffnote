@@ -1,4 +1,4 @@
-use anyhow::{anyhow, Result};
+use anyhow::{Result, anyhow};
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::io::Write;
@@ -127,10 +127,7 @@ fn contains_path(current: &str, dir: &Path) -> bool {
 }
 
 fn run(repo: &Path, args: &[&str]) -> Result<String> {
-    let output = Command::new("git")
-        .args(args)
-        .current_dir(repo)
-        .output()?;
+    let output = Command::new("git").args(args).current_dir(repo).output()?;
     if !output.status.success() {
         return Err(anyhow!(
             "git {} failed: {}",
@@ -143,7 +140,9 @@ fn run(repo: &Path, args: &[&str]) -> Result<String> {
 
 pub fn root_in(repo: &Path) -> Result<PathBuf> {
     Ok(PathBuf::from(
-        run(repo, &["rev-parse", "--show-toplevel"])?.trim().to_string(),
+        run(repo, &["rev-parse", "--show-toplevel"])?
+            .trim()
+            .to_string(),
     ))
 }
 
@@ -274,7 +273,10 @@ pub fn tree_token(repo: &Path) -> String {
     for line in status_lines(repo) {
         line.hash(&mut hasher);
         if line.len() >= 4 {
-            let path = line[3..].split_once(" -> ").map(|(_, p)| p).unwrap_or(&line[3..]);
+            let path = line[3..]
+                .split_once(" -> ")
+                .map(|(_, p)| p)
+                .unwrap_or(&line[3..]);
             if let Ok(bytes) = std::fs::read(repo.join(path.trim_matches('"'))) {
                 bytes.hash(&mut hasher);
             }
@@ -284,8 +286,7 @@ pub fn tree_token(repo: &Path) -> String {
 }
 
 fn is_unmerged(status: &str) -> bool {
-    status.len() == 2
-        && (status.contains('U') || status == "AA" || status == "DD")
+    status.len() == 2 && (status.contains('U') || status == "AA" || status == "DD")
 }
 
 pub fn conflict_label(status: &str) -> &'static str {
@@ -483,7 +484,10 @@ pub fn is_valid_branch_name(name: &str) -> bool {
     if name.is_empty() || name.chars().count() > 60 {
         return false;
     }
-    if name.chars().any(|c| c.is_control() || " ~^:?*[\\".contains(c)) {
+    if name
+        .chars()
+        .any(|c| c.is_control() || " ~^:?*[\\".contains(c))
+    {
         return false;
     }
     if name.contains("..") || name.contains("//") || name.contains("@{") {
@@ -615,8 +619,6 @@ fn no_prompt(cmd: Command) -> Command {
     cmd
 }
 
-
-
 pub fn log(repo: &Path, limit: usize) -> Result<Vec<CommitEntry>> {
     let text = run(
         repo,
@@ -680,10 +682,7 @@ pub fn ensure_excluded(repo: &Path) {
 }
 
 pub fn worktree_line(repo: &Path, path: &str, index_line: usize) -> usize {
-    let Ok(raw) = run(
-        repo,
-        &["diff", "--no-ext-diff", "--unified=0", "--", path],
-    ) else {
+    let Ok(raw) = run(repo, &["diff", "--no-ext-diff", "--unified=0", "--", path]) else {
         return index_line;
     };
     let mut offset: isize = 0;
@@ -843,7 +842,6 @@ pub fn commit_summary(repo: &Path, sha: &str) -> Result<String> {
     )
 }
 
-
 pub fn diff_between(repo: &Path, base: &str, staged: bool) -> Result<String> {
     let mut command = Command::new("git");
     command
@@ -888,7 +886,11 @@ pub fn diff_text(
         // shortcut: whole conflict file as a context-only patch, no vs-ours/theirs view.
         // Upgrade to a combined-diff parser if side-by-side comparison is needed.
         let content = std::fs::read_to_string(repo.join(path)).ok();
-        let lines: Vec<&str> = content.as_deref().unwrap_or("(not in working tree)").lines().collect();
+        let lines: Vec<&str> = content
+            .as_deref()
+            .unwrap_or("(not in working tree)")
+            .lines()
+            .collect();
         let count = lines.len().max(1);
         let mut patch = format!(
             "diff --git a/{p} b/{p}\n--- a/{p}\n+++ b/{p}\n@@ -1,{n} +1,{n} @@\n",
@@ -917,10 +919,7 @@ pub fn diff_text(
 }
 
 pub fn stash_list(repo: &Path) -> Vec<(String, String)> {
-    let Ok(text) = run(
-        repo,
-        &["stash", "list", "--format=%gd%x1f%gs"],
-    ) else {
+    let Ok(text) = run(repo, &["stash", "list", "--format=%gd%x1f%gs"]) else {
         return Vec::new();
     };
     text.lines()
@@ -996,19 +995,18 @@ fn clean_line(line: &str) -> String {
 }
 
 const META_PREFIXES: [&str; 6] = [
-    "Skipped:",
-    "Risk:",
-    "Note:",
-    "Notes:",
-    "Caveat:",
-    "Warning:",
+    "Skipped:", "Risk:", "Note:", "Notes:", "Caveat:", "Warning:",
 ];
 
 fn clean_block(block: &str) -> String {
     let mut kept: Vec<String> = Vec::new();
     for (index, line) in block.lines().enumerate() {
         let trimmed = line.trim();
-        if index > 0 && META_PREFIXES.iter().any(|prefix| trimmed.starts_with(prefix)) {
+        if index > 0
+            && META_PREFIXES
+                .iter()
+                .any(|prefix| trimmed.starts_with(prefix))
+        {
             break;
         }
         if index == 0 {
@@ -1049,11 +1047,7 @@ fn labelled_value<'a>(line: &'a str, label: &str) -> Option<&'a str> {
     let head = line.get(..label.len())?;
     if head.eq_ignore_ascii_case(label) {
         let rest = line[label.len()..].trim();
-        if rest.is_empty() {
-            None
-        } else {
-            Some(rest)
-        }
+        if rest.is_empty() { None } else { Some(rest) }
     } else {
         None
     }
@@ -1069,7 +1063,6 @@ fn compose_labelled(text: &str) -> Vec<String> {
             if subject.is_empty() {
                 subject = clean_line(rest);
             }
-
         } else if let Some(rest) = labelled_value(line, "BULLET:") {
             let item = rest.trim_start_matches(['-', '*', ' ']).trim().to_string();
             if !item.is_empty() && !bullets.contains(&item) {
@@ -1118,10 +1111,7 @@ pub fn parse_candidates(text: &str) -> Vec<String> {
     blocks.push(current.join("\n"));
     let mut unique: Vec<String> = Vec::new();
     for block in blocks.iter().map(|block| clean_block(block)) {
-        let conventional = block
-            .lines()
-            .next()
-            .is_some_and(is_conventional_subject);
+        let conventional = block.lines().next().is_some_and(is_conventional_subject);
         if conventional && !unique.contains(&block) {
             unique.push(block);
         }
@@ -1144,10 +1134,10 @@ pub fn parse_candidates(text: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::{
-        age_label, augment_path, blame_line, commit_file_diff, commit_files, commit_summary,
-        conflict_count, current_op, diff_text, discard_file, is_valid_branch_name, merge_base,
-        parse_branch_candidates, parse_candidates,
-        push_branch, run, snapshot, snapshot_branch, stage_patch, worktree_line, Op, Section,
+        Op, Section, age_label, augment_path, blame_line, commit_file_diff, commit_files,
+        commit_summary, conflict_count, current_op, diff_text, discard_file, is_valid_branch_name,
+        merge_base, parse_branch_candidates, parse_candidates, push_branch, run, snapshot,
+        snapshot_branch, stage_patch, worktree_line,
     };
 
     #[test]
@@ -1166,7 +1156,6 @@ mod tests {
     }
     use std::path::Path;
     use std::process::Command;
-
 
     #[test]
     fn discard_file_restores_tracked_and_removes_untracked() {
@@ -1197,10 +1186,19 @@ mod tests {
         run(&repo, &["commit", "-qm", "feature work"]).unwrap();
         std::fs::write(repo.join("a.txt"), "changed\n").unwrap();
         let snapshot = snapshot_branch(&repo, &base).unwrap();
-        let paths: Vec<&str> = snapshot.files.iter().map(|entry| entry.path.as_str()).collect();
+        let paths: Vec<&str> = snapshot
+            .files
+            .iter()
+            .map(|entry| entry.path.as_str())
+            .collect();
         assert!(paths.contains(&"b.txt"));
         assert!(paths.contains(&"a.txt"));
-        assert!(snapshot.files.iter().all(|entry| entry.section == Section::Review));
+        assert!(
+            snapshot
+                .files
+                .iter()
+                .all(|entry| entry.section == Section::Review)
+        );
         let patch = diff_text(&repo, "b.txt", Section::Review, 3, &base).unwrap();
         assert!(patch.contains("+second"));
         let _ = std::fs::remove_dir_all(&repo);
@@ -1214,7 +1212,10 @@ mod tests {
             .unwrap()
             .trim()
             .to_string();
-        let fork = run(&repo, &["rev-parse", "HEAD"]).unwrap().trim().to_string();
+        let fork = run(&repo, &["rev-parse", "HEAD"])
+            .unwrap()
+            .trim()
+            .to_string();
         run(&repo, &["checkout", "-q", "-b", "feature"]).unwrap();
         std::fs::write(repo.join("b.txt"), "mine\n").unwrap();
         run(&repo, &["add", "."]).unwrap();
@@ -1228,11 +1229,19 @@ mod tests {
         let merge = merge_base(&repo, &base).unwrap();
         assert_eq!(merge, fork);
         let vs_merge = snapshot_branch(&repo, &merge).unwrap();
-        let mine: Vec<&str> = vs_merge.files.iter().map(|entry| entry.path.as_str()).collect();
+        let mine: Vec<&str> = vs_merge
+            .files
+            .iter()
+            .map(|entry| entry.path.as_str())
+            .collect();
         assert!(mine.contains(&"b.txt"));
         assert!(!mine.contains(&"c.txt"));
         let vs_tip = snapshot_branch(&repo, &base).unwrap();
-        let theirs: Vec<&str> = vs_tip.files.iter().map(|entry| entry.path.as_str()).collect();
+        let theirs: Vec<&str> = vs_tip
+            .files
+            .iter()
+            .map(|entry| entry.path.as_str())
+            .collect();
         assert!(theirs.contains(&"c.txt"));
         let _ = std::fs::remove_dir_all(&repo);
     }
@@ -1265,7 +1274,10 @@ mod tests {
     #[test]
     fn push_refuses_a_detached_head() {
         let repo = scratch("push-detached");
-        let sha = run(&repo, &["rev-parse", "HEAD"]).unwrap().trim().to_string();
+        let sha = run(&repo, &["rev-parse", "HEAD"])
+            .unwrap()
+            .trim()
+            .to_string();
         run(&repo, &["checkout", "-q", &sha]).unwrap();
         assert!(push_branch(&repo, false).is_err());
         let _ = std::fs::remove_dir_all(&repo);
@@ -1302,7 +1314,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&repo);
     }
 
-
     #[test]
     fn commit_files_and_diff_narrow_to_one_path() {
         let repo = scratch("commit-files");
@@ -1311,7 +1322,10 @@ mod tests {
         std::fs::write(repo.join("b.txt"), "fresh\n").unwrap();
         run(&repo, &["add", "."]).unwrap();
         run(&repo, &["commit", "-qm", "touch both"]).unwrap();
-        let sha = run(&repo, &["rev-parse", "HEAD"]).unwrap().trim().to_string();
+        let sha = run(&repo, &["rev-parse", "HEAD"])
+            .unwrap()
+            .trim()
+            .to_string();
         let files = commit_files(&repo, &sha).unwrap();
         let paths: Vec<&str> = files.iter().map(|file| file.path.as_str()).collect();
         assert!(paths.contains(&"a.txt"), "{:?}", files);
@@ -1332,7 +1346,8 @@ mod tests {
         assert_eq!(candidates[0], "feat(a): one");
         assert_eq!(candidates[1], "feat(a): one\n\nbody line");
         assert_eq!(candidates[2], "feat(a): one\n\n- bullet\n- bullet");
-        let lines = parse_candidates("1. feat: add one\n2) fix: two\n- refactor: three\n4. dropped\n");
+        let lines =
+            parse_candidates("1. feat: add one\n2) fix: two\n- refactor: three\n4. dropped\n");
         assert_eq!(lines.len(), 3, "{:?}", lines);
         assert_eq!(lines[0], "feat: add one");
         assert_eq!(lines[1], "fix: two");
@@ -1432,23 +1447,46 @@ mod tests {
             vec!["config", "user.email", "t@t"],
             vec!["config", "user.name", "t"],
         ] {
-            Command::new("git").args(&args).current_dir(&repo).status().unwrap();
+            Command::new("git")
+                .args(&args)
+                .current_dir(&repo)
+                .status()
+                .unwrap();
         }
         std::fs::write(repo.join("a.txt"), "l1\nl2\nl3\n").unwrap();
-        Command::new("git").args(["add", "."]).current_dir(&repo).status().unwrap();
-        Command::new("git").args(["commit", "-qm", "init"]).current_dir(&repo).status().unwrap();
+        Command::new("git")
+            .args(["add", "."])
+            .current_dir(&repo)
+            .status()
+            .unwrap();
+        Command::new("git")
+            .args(["commit", "-qm", "init"])
+            .current_dir(&repo)
+            .status()
+            .unwrap();
         std::fs::write(repo.join("a.txt"), "l1\nNEW-A\nNEW-B\nl2\n").unwrap();
-        let raw = run(&repo, &["diff", "--no-ext-diff", "--unified=3", "--", "a.txt"]).unwrap();
+        let raw = run(
+            &repo,
+            &["diff", "--no-ext-diff", "--unified=3", "--", "a.txt"],
+        )
+        .unwrap();
         let doc = crate::diff::parse(&raw, "a.txt");
-        let remove_index = doc.lines.iter().position(|line| line.kind == crate::diff::LineKind::Remove).unwrap();
-        let add_index = doc.lines.iter().position(|line| line.kind == crate::diff::LineKind::Add).unwrap();
+        let remove_index = doc
+            .lines
+            .iter()
+            .position(|line| line.kind == crate::diff::LineKind::Remove)
+            .unwrap();
+        let add_index = doc
+            .lines
+            .iter()
+            .position(|line| line.kind == crate::diff::LineKind::Add)
+            .unwrap();
         let patch = crate::diff::patch_for_selection(&doc, remove_index, add_index).unwrap();
         stage_patch(&repo, &patch, true).unwrap();
         let staged = run(&repo, &["show", ":a.txt"]).unwrap();
         assert!(staged.contains("NEW-A"), "{}", staged);
         let _ = std::fs::remove_dir_all(&repo);
     }
-
 
     #[test]
     fn augment_path_prepends_new_tool_dirs_in_order() {
@@ -1501,11 +1539,23 @@ mod tests {
             vec!["config", "user.email", "t@t"],
             vec!["config", "user.name", "t"],
         ] {
-            Command::new("git").args(&args).current_dir(&path).status().unwrap();
+            Command::new("git")
+                .args(&args)
+                .current_dir(&path)
+                .status()
+                .unwrap();
         }
         std::fs::write(path.join("f.txt"), "one\ntwo\nthree\n").unwrap();
-        Command::new("git").args(["add", "."]).current_dir(&path).status().unwrap();
-        Command::new("git").args(["commit", "-qm", "base"]).current_dir(&path).status().unwrap();
+        Command::new("git")
+            .args(["add", "."])
+            .current_dir(&path)
+            .status()
+            .unwrap();
+        Command::new("git")
+            .args(["commit", "-qm", "base"])
+            .current_dir(&path)
+            .status()
+            .unwrap();
         let base = super::run(&path, &["rev-parse", "--abbrev-ref", "HEAD"])
             .unwrap()
             .trim()
@@ -1516,10 +1566,22 @@ mod tests {
             .status()
             .unwrap();
         std::fs::write(path.join("f.txt"), "one\nSIDE\nthree\n").unwrap();
-        Command::new("git").args(["commit", "-qam", "side"]).current_dir(&path).status().unwrap();
-        Command::new("git").args(["checkout", "-q", &base]).current_dir(&path).status().unwrap();
+        Command::new("git")
+            .args(["commit", "-qam", "side"])
+            .current_dir(&path)
+            .status()
+            .unwrap();
+        Command::new("git")
+            .args(["checkout", "-q", &base])
+            .current_dir(&path)
+            .status()
+            .unwrap();
         std::fs::write(path.join("f.txt"), "one\nMAIN\nthree\n").unwrap();
-        Command::new("git").args(["commit", "-qam", "main"]).current_dir(&path).status().unwrap();
+        Command::new("git")
+            .args(["commit", "-qam", "main"])
+            .current_dir(&path)
+            .status()
+            .unwrap();
         Command::new("git")
             .args(["merge", "side"])
             .current_dir(&path)
@@ -1554,7 +1616,10 @@ mod tests {
         let mut doc = crate::diff::parse(&raw, "f.txt");
         crate::diff::mark_conflicts(&mut doc);
         assert_eq!(
-            doc.lines.iter().filter(|line| line.kind == crate::diff::LineKind::Conflict).count(),
+            doc.lines
+                .iter()
+                .filter(|line| line.kind == crate::diff::LineKind::Conflict)
+                .count(),
             3,
             "{:?}",
             doc.lines

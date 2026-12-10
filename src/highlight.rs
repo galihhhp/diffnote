@@ -12,7 +12,12 @@ pub type Token = (String, Color);
 
 fn assets() -> &'static Assets {
     static ASSETS: OnceLock<Assets> = OnceLock::new();
-    ASSETS.get_or_init(|| (two_face::syntax::extra_newlines(), ThemeSet::load_defaults()))
+    ASSETS.get_or_init(|| {
+        (
+            two_face::syntax::extra_newlines(),
+            ThemeSet::load_defaults(),
+        )
+    })
 }
 
 fn syntax_for(path: &str) -> &'static syntect::parsing::SyntaxReference {
@@ -58,7 +63,10 @@ pub fn highlight(path: &str, lines: &[String]) -> Vec<Vec<Token>> {
                 .into_iter()
                 .map(|(style, chunk)| {
                     let color = style.foreground;
-                    (chunk.to_string(), tame(Color::Rgb(color.r, color.g, color.b)))
+                    (
+                        chunk.to_string(),
+                        tame(Color::Rgb(color.r, color.g, color.b)),
+                    )
                 })
                 .collect()
         })
@@ -90,4 +98,3 @@ mod tests {
         assert_eq!(tame(Color::Rgb(192, 197, 206)), Color::Rgb(192, 197, 206));
     }
 }
-
