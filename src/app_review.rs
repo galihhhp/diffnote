@@ -316,11 +316,31 @@ impl App {
         if pressed == "Esc" || pressed == self.config.key("cancel") {
             self.mode = Mode::Normal;
             self.input.clear();
+            self.commit_candidates.clear();
             self.pending_comment = None;
             self.editing_id = None;
             self.session.draft = None;
             self.save_session();
             return;
+        }
+        if pressed == "C-g" && self.mode == Mode::CommitInput {
+            self.generate_commit_message();
+            return;
+        }
+        if self.mode == Mode::CommitInput && !self.commit_candidates.is_empty() {
+            let picked = match pressed {
+                "1" => Some(0),
+                "2" => Some(1),
+                "3" => Some(2),
+                _ => None,
+            };
+            if let Some(candidate) = picked.and_then(|index| self.commit_candidates.get(index).cloned())
+            {
+                self.input = candidate;
+                self.commit_candidates.clear();
+                self.status = "Enter commits".to_string();
+                return;
+            }
         }
         if Self::is_newline_key(key)
             || pressed == "S-Enter"

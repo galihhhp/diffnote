@@ -158,6 +158,7 @@ fn run(
         app.poll_tree();
         app.poll_blame();
         app.poll_watch();
+        app.poll_generate();
         terminal.draw(|frame| ui::draw(frame, &app))?;
         if app.mode == app::Mode::Loading {
             app.execute_pending();

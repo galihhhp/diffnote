@@ -23,6 +23,8 @@ pub struct Config {
     pub templates: HashMap<String, String>,
     pub clipboard_command: String,
     pub editor_command: String,
+    pub generate_command: String,
+    pub generate_harness: String,
     pub base_branch: String,
     pub light: bool,
 }
@@ -203,6 +205,8 @@ impl Config {
                 .cloned()
                 .unwrap_or_default(),
             spawn_command: String::new(),
+            generate_command: String::new(),
+            generate_harness: "pi".to_string(),
             notify: true,
             watch: true,
             templates: default_templates(),
@@ -264,6 +268,8 @@ impl Config {
                 }
                 "new_tab_agent" => config.new_tab_agent = value.to_string(),
                 "new_tab_command" => config.new_tab_command = value.to_string(),
+                "generate_command" => config.generate_command = value.to_string(),
+                "generate_harness" => config.generate_harness = value.to_string(),
                 "spawn_command" => config.spawn_command = value.to_string(),
                 "notify" => config.notify = value == "true",
                 "watch" => config.watch = value == "true",
@@ -338,6 +344,8 @@ mod tests {
                 split: true,
                 show_comments: true,
                 new_tab_agent: "pi".to_string(),
+                generate_command: String::new(),
+                generate_harness: "pi".to_string(),
                 new_tab_command: default_templates().get("pi").cloned().unwrap(),
                 spawn_command: String::new(),
                 notify: true,

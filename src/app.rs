@@ -129,6 +129,8 @@ pub struct App {
     pub pending_command: Option<PendingCommand>,
     pub loading_label: String,
     pub pending_job: Option<(String, std::sync::mpsc::Receiver<Result<String>>)>,
+    pub pending_generate: Option<std::sync::mpsc::Receiver<Result<String>>>,
+    pub commit_candidates: Vec<String>,
     pub outside_repo: bool,
     pub visual_anchor: Option<usize>,
     pub tokens: HashMap<String, Vec<Vec<Token>>>,
@@ -158,6 +160,24 @@ pub fn doc_key(entry: &FileEntry) -> String {
 
 pub(crate) const HISTORY_SCROLL_DOWN: &str = "C-d";
 pub(crate) const HISTORY_SCROLL_UP: &str = "C-u";
+
+pub(crate) const GENERATE_HARNESSES: [(&str, &str); 2] = [
+    (
+        "pi",
+        "pi -p --no-tools --thinking off --model deepseek/deepseek-v4-flash",
+    ),
+    ("claude", "claude -p --model haiku"),
+];
+
+pub(crate) fn harness_command(harness: &str, override_command: &str) -> Option<String> {
+    if !override_command.trim().is_empty() {
+        return Some(override_command.to_string());
+    }
+    GENERATE_HARNESSES
+        .iter()
+        .find(|(name, _)| *name == harness)
+        .map(|(_, command)| (*command).to_string())
+}
 
 fn key_to_string(key: KeyEvent) -> String {
     match key.code {
@@ -211,6 +231,8 @@ impl App {
         let mut app = App {
             repo: root,
             pending_job: None,
+            pending_generate: None,
+            commit_candidates: Vec::new(),
             config,
             snapshot: Snapshot {
                 files: Vec::new(),
@@ -475,6 +497,12 @@ impl App {
             .filter(|action| self.palette_query.is_empty() || subsequence(&self.palette_query, action))
             .cloned()
             .collect();
+        for (harness, _) in GENERATE_HARNESSES {
+            let label = format!("commit message with {}", harness);
+            if self.palette_query.is_empty() || subsequence(&self.palette_query, &label) {
+                items.push(label);
+            }
+        }
         items.sort();
         items
     }
@@ -808,7 +836,60 @@ impl App {
         self.mode = Mode::CommandOutput;
     }
 
+    pub(crate) fn generate_commit_message(&mut self) {
+        let Some(command) = harness_command(
+            &self.config.generate_harness,
+            &self.config.generate_command,
+        ) else {
+            self.status = format!("unknown generate_harness: {}", self.config.generate_harness);
+            return;
+        };
+        let diff = git::staged_diff(&self.repo).unwrap_or_default();
+        if diff.trim().is_empty() {
+            self.status = "stage something first".to_string();
+            return;
+        }
+        let subjects = git::recent_subjects(&self.repo, 10).unwrap_or_default();
+        let prompt = format!(
+            "Write one commit message for the staged diff below.\n\nOutput exactly these labelled lines, in this order, nothing else:\nSUBJECT: type(scope): subject\nBULLET: first concrete detail\nBULLET: second concrete detail\nBULLET: third concrete detail\nBULLET: fourth concrete detail\nBULLET: fifth concrete detail\n\nRules:\n- SUBJECT must be Conventional Commits: type(scope): subject\n- Types: feat, fix, docs, style, refactor, test, chore, perf, ci, build\n- Imperative mood, lowercase after the colon, no trailing period, SUBJECT max 72 chars.\n- Output 5 to 10 BULLET lines. Each one concrete, distinct, and under 100 chars.\n- No blank lines, no numbering, no code fences, no quotes, no backticks.\n- Reuse the scope names and tone of the recent subjects below.\n\nRecent subjects:\n{}\n\nStaged diff:\n{}",
+            subjects,
+            diff.chars().take(8000).collect::<String>()
+        );
+        self.status = format!("generating with {}", self.config.generate_harness);
+        let repo = self.repo.clone();
+        let (sender, receiver) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = sender.send(git::generate(&repo, &command, &prompt));
+        });
+        self.pending_generate = Some(receiver);
+
+    }
+
+    pub(crate) fn poll_generate(&mut self) {
+        let Some(receiver) = self.pending_generate.take() else {
+            return;
+        };
+        match receiver.try_recv() {
+            Ok(Ok(text)) => {
+                self.commit_candidates = git::parse_candidates(&text);
+                self.status = if self.commit_candidates.is_empty() {
+                    "generator returned nothing usable".to_string()
+                } else {
+                    "1-3 to use, Esc to discard".to_string()
+                };
+            }
+            Ok(Err(error)) => self.status = format!("generate failed: {}", error),
+            Err(std::sync::mpsc::TryRecvError::Empty) => {
+                self.pending_generate = Some(receiver);
+            }
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                self.status = "generator thread exited".to_string();
+            }
+        }
+    }
+
     pub fn execute_pending(&mut self) {
+        self.poll_generate();
         if self.pending_job.is_some() {
             self.poll_pending_job();
             return;
@@ -916,6 +997,13 @@ impl App {
     }
 
     pub(crate) fn dispatch_action(&mut self, action: &str) {
+        if let Some(harness) = action.strip_prefix("commit message with ") {
+            self.config.generate_harness = harness.to_string();
+            self.input.clear();
+            self.mode = Mode::CommitInput;
+            self.generate_commit_message();
+            return;
+        }
         match action {
             "commit" => {
                 self.input.clear();
@@ -1677,6 +1765,23 @@ mod tests {
     use super::*;
     use crate::diff::LineKind;
     use std::process::Command;
+
+    #[test]
+    fn harness_defaults_to_pi_and_respects_override() {
+        assert_eq!(
+            harness_command("pi", ""),
+            Some("pi -p --no-tools --thinking off --model deepseek/deepseek-v4-flash".to_string())
+        );
+        assert_eq!(
+            harness_command("claude", ""),
+            Some("claude -p --model haiku".to_string())
+        );
+        assert_eq!(
+            harness_command("pi", "my-agent --stdin"),
+            Some("my-agent --stdin".to_string())
+        );
+        assert_eq!(harness_command("gemini", ""), None);
+    }
 
     fn scratch(tag: &str) -> PathBuf {
         let path = std::env::temp_dir().join(format!("dn-app-{}-{}", tag, std::process::id()));

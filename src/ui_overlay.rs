@@ -36,7 +36,12 @@ pub fn frame(app: &App) -> Option<(&'static str, u16, u16, Vec<(&'static str, &'
             " Commit message ",
             64,
             10,
-            vec![("Enter", "commit"), ("C-j / S-Enter", "new line"), ("Esc", "cancel")],
+            vec![
+                ("Enter", "commit"),
+                ("C-g", "generate"),
+                ("C-j / S-Enter", "new line"),
+                ("Esc", "cancel"),
+            ],
         ),
         Mode::Confirm => (
             " Confirm ",
@@ -233,6 +238,32 @@ pub fn body(frame: &mut Frame, ctx: &Ctx) -> Option<Vec<Line<'static>>> {
             } else {
                 "Message for the staged changes."
             };
+            if app.mode == Mode::CommitInput {
+                lines.push(Line::from(vec![
+                    Span::styled("harness: ", Style::default().fg(t.dim)),
+                    Span::styled(
+                        app.config.generate_harness.clone(),
+                        Style::default().fg(accent),
+                    ),
+                ]));
+            }
+            for (index, candidate) in app.commit_candidates.iter().enumerate() {
+                for (line_index, text) in candidate.lines().map(|line| line.to_string()).enumerate() {
+                    let head = if line_index == 0 {
+                        Span::styled(format!(" {}. ", index + 1), Style::default().fg(accent))
+                    } else {
+                        Span::raw("    ")
+                    };
+                    lines.push(Line::from(vec![
+                        head,
+                        Span::styled(text, Style::default().fg(t.text)),
+                    ]));
+                }
+                lines.push(Line::from(""));
+            }
+            if !app.commit_candidates.is_empty() {
+                lines.push(Line::from(""));
+            }
             lines.push(Line::from(Span::styled(
                 label,
                 Style::default().fg(t.muted),

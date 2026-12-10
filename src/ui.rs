@@ -985,7 +985,14 @@ fn draw_overlay(frame: &mut Frame, app: &App) {
     };
     let accent = mode_accent(&app.mode, &t);
     let height = if app.mode == Mode::CommentInput || app.mode == Mode::CommitInput {
-        let extra = app.input.lines().count().saturating_sub(1) as u16;
+        let extra = app.input.lines().count().saturating_sub(1) as u16
+            + app
+                .commit_candidates
+                .iter()
+                .map(|candidate| candidate.lines().count() as u16)
+                .sum::<u16>()
+            + u16::from(!app.commit_candidates.is_empty())
+            + u16::from(app.mode == Mode::CommitInput);
         base_height.saturating_add(extra).min(30)
     } else {
         base_height
@@ -1011,9 +1018,24 @@ fn draw_overlay(frame: &mut Frame, app: &App) {
         height,
         accent,
     };
-    if let Some(mut lines) = crate::ui_overlay::body(frame, &ctx) {
-        lines.push(footer_hint(&keys, accent, &t));
-        frame.render_widget(Paragraph::new(lines), inner);
+    if let Some(lines) = crate::ui_overlay::body(frame, &ctx) {
+        let body_height = inner.height.saturating_sub(1);
+        let body_area = Rect {
+            height: body_height,
+            ..inner
+        };
+        frame.render_widget(
+            Paragraph::new(lines).wrap(Wrap { trim: false }),
+            body_area,
+        );
+        if inner.height > 1 {
+            let footer_area = Rect {
+                y: inner.y + body_height,
+                height: 1,
+                ..inner
+            };
+            frame.render_widget(Paragraph::new(footer_hint(&keys, accent, &t)), footer_area);
+        }
     }
 }
 

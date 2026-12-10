@@ -892,12 +892,203 @@ pub fn commit(repo: &Path, message: &str) -> Result<String> {
     run(repo, &["commit", "-m", message])
 }
 
+pub fn staged_diff(repo: &Path) -> Result<String> {
+    run(repo, &["diff", "--cached", "--no-color", "--no-ext-diff"])
+}
+
+pub fn recent_subjects(repo: &Path, limit: usize) -> Result<String> {
+    run(repo, &["log", &format!("-{}", limit), "--format=%s"])
+}
+
+pub fn generate(repo: &Path, command: &str, prompt: &str) -> Result<String> {
+    let mut child = Command::new("sh")
+        .arg("-c")
+        .arg(command)
+        .current_dir(repo)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin.write_all(prompt.as_bytes())?;
+    }
+    let output = child.wait_with_output()?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let message = stderr.trim();
+        return Err(anyhow!(
+            "{}",
+            if message.is_empty() {
+                "generate_command failed"
+            } else {
+                message
+            }
+        ));
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+fn clean_line(line: &str) -> String {
+    line.trim()
+        .trim_start_matches(['-', '*', '>'])
+        .trim_start_matches(|c: char| c.is_ascii_digit() || c == '.' || c == ')' || c == ':')
+        .trim()
+        .trim_matches(['"', '\'', '`'])
+        .to_string()
+}
+
+const META_PREFIXES: [&str; 6] = [
+    "Skipped:",
+    "Risk:",
+    "Note:",
+    "Notes:",
+    "Caveat:",
+    "Warning:",
+];
+
+fn clean_block(block: &str) -> String {
+    let mut kept: Vec<String> = Vec::new();
+    for (index, line) in block.lines().enumerate() {
+        let trimmed = line.trim();
+        if index > 0 && META_PREFIXES.iter().any(|prefix| trimmed.starts_with(prefix)) {
+            break;
+        }
+        if index == 0 {
+            let first = clean_line(line);
+            if first.is_empty() {
+                return String::new();
+            }
+            kept.push(first);
+        } else {
+            kept.push(line.trim_end().to_string());
+        }
+    }
+    if let Some(last) = kept.iter().rposition(|line| {
+        let trimmed = line.trim_start();
+        trimmed.starts_with("- ") || trimmed.starts_with("* ")
+    }) {
+        kept.truncate(last + 1);
+    }
+    kept.join("\n").trim().to_string()
+}
+
+const COMMIT_TYPES: [&str; 10] = [
+    "feat", "fix", "docs", "style", "refactor", "test", "chore", "perf", "ci", "build",
+];
+
+fn is_conventional_subject(line: &str) -> bool {
+    let Some((head, subject)) = line.split_once(':') else {
+        return false;
+    };
+    if subject.trim().is_empty() || line.chars().count() > 72 {
+        return false;
+    }
+    let kind = head.split('(').next().unwrap_or(head).trim_end_matches('!');
+    COMMIT_TYPES.contains(&kind) && !head.contains(' ')
+}
+
+fn labelled_value<'a>(line: &'a str, label: &str) -> Option<&'a str> {
+    let head = line.get(..label.len())?;
+    if head.eq_ignore_ascii_case(label) {
+        let rest = line[label.len()..].trim();
+        if rest.is_empty() {
+            None
+        } else {
+            Some(rest)
+        }
+    } else {
+        None
+    }
+}
+
+fn compose_labelled(text: &str) -> Vec<String> {
+    let mut subject = String::new();
+
+    let mut bullets: Vec<String> = Vec::new();
+    for line in text.lines() {
+        let line = line.trim();
+        if let Some(rest) = labelled_value(line, "SUBJECT:") {
+            if subject.is_empty() {
+                subject = clean_line(rest);
+            }
+
+        } else if let Some(rest) = labelled_value(line, "BULLET:") {
+            let item = rest.trim_start_matches(['-', '*', ' ']).trim().to_string();
+            if !item.is_empty() && !bullets.contains(&item) {
+                bullets.push(item);
+            }
+        }
+    }
+    if !is_conventional_subject(&subject) {
+        return Vec::new();
+    }
+
+    let mut out = vec![subject.clone()];
+    if bullets.len() >= 2 {
+        out.push(format!("{}\n\n{}", subject, bullet_list(&bullets, 4)));
+    }
+    if bullets.len() > 4 {
+        out.push(format!("{}\n\n{}", subject, bullet_list(&bullets, 10)));
+    }
+    out
+}
+
+fn bullet_list(bullets: &[String], limit: usize) -> String {
+    bullets
+        .iter()
+        .take(limit)
+        .map(|item| format!("- {}", item))
+        .collect::<Vec<String>>()
+        .join("\n")
+}
+
+pub fn parse_candidates(text: &str) -> Vec<String> {
+    let composed = compose_labelled(text);
+    if !composed.is_empty() {
+        return composed;
+    }
+    let mut blocks: Vec<String> = Vec::new();
+    let mut current: Vec<&str> = Vec::new();
+    for line in text.lines() {
+        if line.trim() == "---" {
+            blocks.push(current.join("\n"));
+            current.clear();
+        } else {
+            current.push(line);
+        }
+    }
+    blocks.push(current.join("\n"));
+    let mut unique: Vec<String> = Vec::new();
+    for block in blocks.iter().map(|block| clean_block(block)) {
+        let conventional = block
+            .lines()
+            .next()
+            .is_some_and(is_conventional_subject);
+        if conventional && !unique.contains(&block) {
+            unique.push(block);
+        }
+    }
+    if unique.len() > 1 {
+        return unique.into_iter().take(3).collect();
+    }
+    if unique.first().is_some_and(|single| single.contains("\n\n")) {
+        return unique;
+    }
+    let mut lines: Vec<String> = Vec::new();
+    for line in text.lines().map(clean_line).filter(|line| !line.is_empty()) {
+        if is_conventional_subject(&line) && !lines.contains(&line) {
+            lines.push(line);
+        }
+    }
+    lines.into_iter().take(3).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
         age_label, augment_path, blame_line, commit_file_diff, commit_files, commit_summary,
-        conflict_count, current_op, diff_text, discard_file, merge_base, push_branch, run,
-        snapshot, snapshot_branch, stage_patch, worktree_line, Op, Section,
+        conflict_count, current_op, diff_text, discard_file, merge_base, parse_candidates,
+        push_branch, run, snapshot, snapshot_branch, stage_patch, worktree_line, Op, Section,
     };
     use std::path::Path;
     use std::process::Command;
@@ -1057,6 +1248,46 @@ mod tests {
         assert!(patch.contains("+NEW"), "{}", patch);
         assert!(!patch.contains("b.txt"), "{}", patch);
         let _ = std::fs::remove_dir_all(&repo);
+    }
+
+    #[test]
+    fn parse_candidates_keeps_three_depths() {
+        let text = "feat(a): one\n---\nfeat(a): one\n\nbody line\n---\nfeat(a): one\n\n- bullet\n- bullet\n---\nfourth dropped\n";
+        let candidates = parse_candidates(text);
+        assert_eq!(candidates.len(), 3, "{:?}", candidates);
+        assert_eq!(candidates[0], "feat(a): one");
+        assert_eq!(candidates[1], "feat(a): one\n\nbody line");
+        assert_eq!(candidates[2], "feat(a): one\n\n- bullet\n- bullet");
+        let lines = parse_candidates("1. feat: add one\n2) fix: two\n- refactor: three\n4. dropped\n");
+        assert_eq!(lines.len(), 3, "{:?}", lines);
+        assert_eq!(lines[0], "feat: add one");
+        assert_eq!(lines[1], "fix: two");
+        assert_eq!(lines[2], "refactor: three");
+        let noisy = parse_candidates(
+            "feat(a): one\n\n- bullet\n- bullet\n\nI only reviewed part of the diff.\n",
+        );
+        assert_eq!(noisy.len(), 1, "{:?}", noisy);
+        assert_eq!(noisy[0], "feat(a): one\n\n- bullet\n- bullet");
+        assert!(parse_candidates("   \n\n").is_empty());
+    }
+
+    #[test]
+    fn parse_candidates_builds_three_depths_from_labels() {
+        let text = "SUBJECT: feat(history): list changed files\nBULLET: one\nBULLET: two\nBULLET: three\nBULLET: four\nBULLET: five\nBULLET: six\n";
+        let candidates = parse_candidates(text);
+        assert_eq!(candidates.len(), 3, "{:?}", candidates);
+        assert_eq!(candidates[0], "feat(history): list changed files");
+        assert_eq!(
+            candidates[1],
+            "feat(history): list changed files\n\n- one\n- two\n- three\n- four"
+        );
+        assert_eq!(
+            candidates[2],
+            "feat(history): list changed files\n\n- one\n- two\n- three\n- four\n- five\n- six"
+        );
+        let short = parse_candidates("SUBJECT: feat(a): one\nBULLET: only\n");
+        assert_eq!(short.len(), 1, "{:?}", short);
+        assert!(parse_candidates("SUBJECT: not a conventional subject\n").is_empty());
     }
 
     fn scratch(tag: &str) -> std::path::PathBuf {

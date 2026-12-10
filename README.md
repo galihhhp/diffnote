@@ -180,6 +180,8 @@ claude = 'claude "Please address the review comments in {file}"'
 | `clipboard_command` | Any program reading stdin; auto-detected across macOS/Wayland/X11 |
 | `editor_command` | Overridden by `$DIFFNOTE_NVIM`, then `$VISUAL`, then `$EDITOR` |
 | `spawn_command` | Headless agent command with a `{file}` placeholder; empty disables the target |
+| `generate_harness` | Which CLI writes commit messages: `pi` (default) or `claude` |
+| `generate_command` | Override the harness entirely; prompt on stdin, 3 lines on stdout |
 | `notify` | Desktop notification on payload write and agent start |
 | `watch` | Reload the diff when tracked files change, instead of pressing `gr` |
 | `split`, `show_comments` | Default pane visibility; toggled with `v` and `b` |

@@ -11,6 +11,8 @@ watch = true
 clipboard_command = "pbcopy"
 editor_command = "nvim"
 base_branch = "main"
+generate_harness = "pi"
+generate_command = ''
 
 
 
