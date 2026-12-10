@@ -292,6 +292,12 @@ impl App {
         if app.outside_repo {
             app.status = "not a git repository; open diffnote from a repo directory".to_string();
         }
+        if matches!(
+            app.session.scope.as_deref(),
+            Some("staged" | "unstaged" | "staged only" | "unstaged only")
+        ) {
+            app.status = "saved scope no longer exists; showing everything".to_string();
+        }
         Ok(app)
     }
 
@@ -1006,7 +1012,7 @@ impl App {
                     self.status = "press V to select lines first".to_string();
                 }
             }
-            _ => {}
+            _ => self.status = format!("unknown action: {action}"),
         }
     }
 

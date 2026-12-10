@@ -558,39 +558,6 @@ fn no_prompt(cmd: Command) -> Command {
 }
 
 
-#[cfg(test)]
-fn strip_ansi(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut chars = text.chars();
-    while let Some(c) = chars.next() {
-        if c != '\u{1b}' {
-            out.push(c);
-            continue;
-        }
-        match chars.next() {
-            Some('[') => {
-                for n in chars.by_ref() {
-                    if ('@'..='~').contains(&n) {
-                        break;
-                    }
-                }
-            }
-            Some(']') => {
-                while let Some(n) = chars.next() {
-                    if n == '\u{7}' {
-                        break;
-                    }
-                    if n == '\u{1b}' {
-                        chars.next();
-                        break;
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-    out
-}
 
 pub fn log(repo: &Path, limit: usize) -> Result<Vec<CommitEntry>> {
     let text = run(
@@ -890,19 +857,12 @@ mod tests {
     use super::{
         augment_path, conflict_count, current_op,
         blame_line, commit_summary, diff_text, discard_file, run, snapshot,
-        merge_base, push_branch, snapshot_branch, stage_patch, strip_ansi, worktree_line, age_label,
+        merge_base, push_branch, snapshot_branch, stage_patch, worktree_line, age_label,
         Op, Section,
     };
     use std::path::Path;
     use std::process::Command;
 
-    #[test]
-    fn strip_ansi_drops_csi_and_osc() {
-        assert_eq!(strip_ansi("\u{1b}[1;36mhi\u{1b}[0m"), "hi");
-        assert_eq!(strip_ansi("\u{1b}]0;title\u{7}ok"), "ok");
-        assert_eq!(strip_ansi("\u{1b}]0;t\u{1b}\\ok"), "ok");
-        assert_eq!(strip_ansi("plain"), "plain");
-    }
 
     #[test]
     fn discard_file_restores_tracked_and_removes_untracked() {
