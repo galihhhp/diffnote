@@ -323,7 +323,7 @@ impl App {
             self.save_session();
             return;
         }
-        if pressed == "C-g" && self.mode == Mode::CommitInput {
+        if pressed == "C-g" && self.mode == Mode::CommitInput && self.pending_generate.is_none() {
             self.generate_commit_message();
             return;
         }

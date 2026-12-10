@@ -242,7 +242,11 @@ pub fn body(frame: &mut Frame, ctx: &Ctx) -> Option<Vec<Line<'static>>> {
                 lines.push(Line::from(vec![
                     Span::styled("harness: ", Style::default().fg(t.dim)),
                     Span::styled(
-                        app.config.generate_harness.clone(),
+                        if app.pending_generate.is_some() {
+                            format!("{}  generating...", app.config.generate_harness)
+                        } else {
+                            app.config.generate_harness.clone()
+                        },
                         Style::default().fg(accent),
                     ),
                 ]));

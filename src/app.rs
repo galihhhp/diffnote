@@ -1007,6 +1007,7 @@ impl App {
         match action {
             "commit" => {
                 self.input.clear();
+                self.commit_candidates.clear();
                 self.mode = Mode::CommitInput;
             }
             "quit" => self.should_quit = true,
