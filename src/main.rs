@@ -1,13 +1,18 @@
 mod app;
+mod app_gitops;
+mod app_review;
 mod comments;
 mod config;
 mod diff;
+mod export;
 mod git;
 mod highlight;
 mod pulls;
 mod scripts;
+mod session;
 mod transport;
 mod ui;
+mod ui_overlay;
 
 use anyhow::Result;
 use crossterm::event::{
@@ -49,7 +54,26 @@ fn main() -> Result<()> {
             _ => index += 1,
         }
     }
+    if let Some(command) = args.first() {
+        if command == "resolve" {
+            return cli_resolve(&repo, &args[1..]);
+        }
+        if command == "check" {
+            return cli_check(&repo);
+        }
+        if command == "export" {
+            return cli_export(&repo, &args[1..]);
+        }
+    }
     let mut terminal = ratatui::init();
+    let previous_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let _ = crossterm::execute!(
+            std::io::stdout(),
+            crossterm::event::DisableMouseCapture
+        );
+        previous_hook(info);
+    }));
     execute!(std::io::stdout(), EnableBracketedPaste)?;
     let _ = execute!(
         std::io::stdout(),
@@ -60,6 +84,55 @@ fn main() -> Result<()> {
     let _ = execute!(std::io::stdout(), DisableBracketedPaste);
     ratatui::restore();
     result
+}
+
+fn repo_root(repo: &Path) -> PathBuf {
+    git::root_in(repo).unwrap_or_else(|_| repo.to_path_buf())
+}
+
+fn cli_resolve(repo: &Path, rest: &[String]) -> Result<()> {
+    use std::io::Write;
+    let root = repo_root(repo);
+    let Some(id) = rest.iter().find_map(|arg| arg.parse::<u64>().ok()) else {
+        eprintln!("usage: diffnote resolve <id> [--note text]");
+        std::process::exit(2);
+    };
+    let note = rest
+        .iter()
+        .position(|arg| arg == "--note")
+        .and_then(|index| rest.get(index + 1).cloned());
+    let mut store = comments::CommentStore::load(&root);
+    if !store.resolve(id, note) {
+        eprintln!("no comment with id {}", id);
+        std::process::exit(1);
+    }
+    store.save(&root)?;
+    println!("resolved comment {}", id);
+    let _ = std::io::stdout().flush();
+    Ok(())
+}
+
+fn cli_check(repo: &Path) -> Result<()> {
+    use std::io::Write;
+    let root = repo_root(repo);
+    let store = comments::CommentStore::load(&root);
+    let open = store.unresolved();
+    for comment in &open {
+        println!(
+            "#{} {}:{} {}",
+            comment.id,
+            comment.path,
+            comment.label(),
+            comment.text.lines().next().unwrap_or_default()
+        );
+    }
+    let _ = std::io::stdout().flush();
+    if open.is_empty() {
+        println!("no open review comments");
+        return Ok(());
+    }
+    eprintln!("{} open review comment(s)", open.len());
+    std::process::exit(1);
 }
 
 fn run(
@@ -77,6 +150,10 @@ fn run(
     } else {
         app::App::new(repo, session, block)?
     };
+    crossterm::execute!(
+        std::io::stdout(),
+        crossterm::event::EnableMouseCapture
+    )?;
     while !app.should_quit {
         app.poll_editor();
         app.poll_tree();
@@ -90,9 +167,11 @@ fn run(
         }
         if event::poll(Duration::from_millis(250))? {
             match event::read()? {
+                Event::Mouse(mouse) => app.handle_mouse(mouse),
                 Event::Key(key) => {
                     if key.kind == KeyEventKind::Press || key.kind == KeyEventKind::Repeat {
                         app.handle_key(key);
+                        app.save_draft();
                     }
                 }
                 Event::Paste(text) => app.handle_paste(text),
@@ -100,5 +179,33 @@ fn run(
             }
         }
     }
+    app.save_session();
+    crossterm::execute!(
+        std::io::stdout(),
+        crossterm::event::DisableMouseCapture
+    )?;
+    Ok(())
+}
+
+fn cli_export(repo: &Path, rest: &[String]) -> Result<()> {
+    let root = repo_root(repo);
+    let scope = rest
+        .iter()
+        .position(|arg| arg == "--scope")
+        .and_then(|index| rest.get(index + 1))
+        .map(String::as_str)
+        .unwrap_or("branch")
+        .to_string();
+    if rest.iter().any(|arg| arg == "--json") {
+        println!("{}", export::json(&root, &scope)?);
+        return Ok(());
+    }
+    let html = export::html(&root, &scope)?;
+    let dir = root.join(".diffnote");
+    std::fs::create_dir_all(&dir)?;
+    git::ensure_excluded(&root);
+    let path = dir.join("review.html");
+    std::fs::write(&path, html)?;
+    println!("{}", path.display());
     Ok(())
 }

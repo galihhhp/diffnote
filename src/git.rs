@@ -829,6 +829,25 @@ pub fn commit_summary(repo: &Path, sha: &str) -> Result<String> {
     )
 }
 
+
+pub fn diff_between(repo: &Path, base: &str, staged: bool) -> Result<String> {
+    let mut command = Command::new("git");
+    command
+        .arg("-C")
+        .arg(repo)
+        .arg("diff")
+        .arg("--no-ext-diff")
+        .arg("--unified=3");
+    if staged {
+        command.arg("--cached");
+    }
+    if !base.is_empty() {
+        command.arg(base);
+    }
+    let output = no_prompt(command).output()?;
+    Ok(String::from_utf8_lossy(&output.stdout).to_string())
+}
+
 pub fn diff_text(
     repo: &Path,
     path: &str,

@@ -23,6 +23,7 @@ pub struct Config {
     pub base_branch: String,
     pub update_command: String,
     pub branchup_command: String,
+    pub light: bool,
 }
 
 fn default_keys() -> HashMap<String, String> {
@@ -55,6 +56,10 @@ fn default_keys() -> HashMap<String, String> {
         ("focus_comments", "p"),
         ("focus_pulls", "P"),
         ("toggle_whole_file", "M"),
+        ("toggle_wrap", "w"),
+        ("palette", "C-p"),
+        ("context_more", "+"),
+        ("context_less", "-"),
         ("edit_comment", "m"),
         ("resend_comments", "R"),
         ("history", "L"),
@@ -92,6 +97,9 @@ fn default_keys() -> HashMap<String, String> {
         ("scope_branch", "g1"),
         ("scope_staged", "g2"),
         ("scope_worktree", "g3"),
+        ("scope_since_send", "g4"),
+        ("mark_reviewed", "x"),
+        ("next_unreviewed", "X"),
     ];
     pairs
         .iter()
@@ -225,6 +233,7 @@ impl Config {
             base_branch: "main".to_string(),
             update_command: "{update_script} {base}".to_string(),
             branchup_command: "{branchup_script} {branch} --base {base}".to_string(),
+            light: false,
         };
         let path = config_path();
         let text = match std::fs::read_to_string(&path) {
@@ -282,6 +291,7 @@ impl Config {
                 "clipboard_command" => config.clipboard_command = value.to_string(),
                 "editor_command" => config.editor_command = value.to_string(),
                 "base_branch" => config.base_branch = value.to_string(),
+                "theme" => config.light = value.eq_ignore_ascii_case("light"),
                 "update_command" => config.update_command = value.to_string(),
                 "branchup_command" => config.branchup_command = value.to_string(),
                 "adapters" => {
@@ -358,6 +368,7 @@ mod tests {
                 base_branch: "main".to_string(),
                 update_command: "git_update {base}".to_string(),
                 branchup_command: "branchup {branch} --base {base}".to_string(),
+                light: false,
             };
             c.validate().unwrap();
             (c, String::new())

@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum LineKind {
     Header,
@@ -183,6 +185,7 @@ pub struct SplitCell {
     pub kind: LineKind,
     pub number: Option<usize>,
     pub text: String,
+    pub index: usize,
 }
 
 #[derive(Clone, Debug)]
@@ -192,11 +195,12 @@ pub struct SplitRow {
     pub doc_index: usize,
 }
 
-fn cell(line: &DiffLine) -> SplitCell {
+fn cell(index: usize, line: &DiffLine) -> SplitCell {
     SplitCell {
         kind: line.kind,
         number: line.new_no.or(line.old_no),
         text: line.text.clone(),
+        index,
     }
 }
 
@@ -222,6 +226,137 @@ fn flush_rows(
     adds.clear();
 }
 
+fn char_class(character: char) -> u8 {
+    if character.is_whitespace() {
+        0
+    } else if character.is_alphanumeric() || character == '_' {
+        1
+    } else {
+        2
+    }
+}
+
+fn tokens(text: &str) -> Vec<(usize, usize)> {
+    let chars: Vec<char> = text.chars().collect();
+    let mut out: Vec<(usize, usize)> = Vec::new();
+    let mut index = 0;
+    while index < chars.len() {
+        let class = char_class(chars[index]);
+        let start = index;
+        index += 1;
+        if class != 2 {
+            while index < chars.len() && char_class(chars[index]) == class {
+                index += 1;
+            }
+        }
+        out.push((start, index));
+    }
+    out
+}
+
+fn token_eq(
+    left_chars: &[char],
+    left: (usize, usize),
+    right_chars: &[char],
+    right: (usize, usize),
+) -> bool {
+    left_chars[left.0..left.1] == right_chars[right.0..right.1]
+}
+
+fn changed_tokens(
+    left: &[(usize, usize)],
+    right: &[(usize, usize)],
+    left_chars: &[char],
+    right_chars: &[char],
+) -> Vec<(usize, usize)> {
+    let rows = left.len();
+    let columns = right.len();
+    if rows == 0 || columns == 0 || rows > 400 || columns > 400 {
+        return Vec::new();
+    }
+    let mut table = vec![vec![0u16; columns + 1]; rows + 1];
+    for row in (0..rows).rev() {
+        for column in (0..columns).rev() {
+            table[row][column] = if token_eq(left_chars, left[row], right_chars, right[column]) {
+                table[row + 1][column + 1] + 1
+            } else {
+                table[row + 1][column].max(table[row][column + 1])
+            };
+        }
+    }
+    let mut matched = vec![false; rows];
+    let mut row = 0;
+    let mut column = 0;
+    while row < rows && column < columns {
+        if token_eq(left_chars, left[row], right_chars, right[column]) {
+            matched[row] = true;
+            row += 1;
+            column += 1;
+        } else if table[row + 1][column] >= table[row][column + 1] {
+            row += 1;
+        } else {
+            column += 1;
+        }
+    }
+    left.iter()
+        .enumerate()
+        .filter(|(index, _)| !matched[*index])
+        .map(|(_, token)| *token)
+        .collect()
+}
+
+fn merge_ranges(ranges: &mut Vec<(usize, usize)>) {
+    ranges.sort();
+    let mut merged: Vec<(usize, usize)> = Vec::new();
+    for (start, end) in ranges.iter() {
+        match merged.last_mut() {
+            Some(last) if *start <= last.1 => last.1 = last.1.max(*end),
+            _ => merged.push((*start, *end)),
+        }
+    }
+    *ranges = merged;
+}
+
+pub fn pair_word_changes(doc: &DiffDoc) -> HashMap<usize, Vec<(usize, usize)>> {
+    let mut map: HashMap<usize, Vec<(usize, usize)>> = HashMap::new();
+    let mut index = 0;
+    while index < doc.lines.len() {
+        if doc.lines[index].kind != LineKind::Remove {
+            index += 1;
+            continue;
+        }
+        let removes_start = index;
+        while index < doc.lines.len() && doc.lines[index].kind == LineKind::Remove {
+            index += 1;
+        }
+        let removes_end = index;
+        let adds_start = index;
+        while index < doc.lines.len() && doc.lines[index].kind == LineKind::Add {
+            index += 1;
+        }
+        let adds_end = index;
+        let pairs = (removes_end - removes_start).min(adds_end - adds_start);
+        for step in 0..pairs {
+            let left_index = removes_start + step;
+            let right_index = adds_start + step;
+            let left_text: Vec<char> = doc.lines[left_index].text.chars().collect();
+            let right_text: Vec<char> = doc.lines[right_index].text.chars().collect();
+            let left_tokens = tokens(&doc.lines[left_index].text);
+            let right_tokens = tokens(&doc.lines[right_index].text);
+            let mut left_changed = changed_tokens(&left_tokens, &right_tokens, &left_text, &right_text);
+            let mut right_changed = changed_tokens(&right_tokens, &left_tokens, &right_text, &left_text);
+            if left_changed.is_empty() || right_changed.is_empty() {
+                continue;
+            }
+            merge_ranges(&mut left_changed);
+            merge_ranges(&mut right_changed);
+            map.insert(left_index, left_changed);
+            map.insert(right_index, right_changed);
+        }
+    }
+    map
+}
+
 pub fn split_rows(doc: &DiffDoc) -> Vec<SplitRow> {
     let mut rows = Vec::new();
     let mut removes: Vec<(usize, SplitCell)> = Vec::new();
@@ -232,7 +367,7 @@ pub fn split_rows(doc: &DiffDoc) -> Vec<SplitRow> {
             LineKind::Hunk => {
                 flush_rows(&mut rows, &mut removes, &mut adds);
                 rows.push(SplitRow {
-                    left: Some(cell(line)),
+                    left: Some(cell(index, line)),
                     right: None,
                     doc_index: index,
                 });
@@ -240,13 +375,13 @@ pub fn split_rows(doc: &DiffDoc) -> Vec<SplitRow> {
             LineKind::Context | LineKind::Conflict => {
                 flush_rows(&mut rows, &mut removes, &mut adds);
                 rows.push(SplitRow {
-                    left: Some(cell(line)),
-                    right: Some(cell(line)),
+                    left: Some(cell(index, line)),
+                    right: Some(cell(index, line)),
                     doc_index: index,
                 });
             }
-            LineKind::Remove => removes.push((index, cell(line))),
-            LineKind::Add => adds.push((index, cell(line))),
+            LineKind::Remove => removes.push((index, cell(index, line))),
+            LineKind::Add => adds.push((index, cell(index, line))),
         }
     }
     flush_rows(&mut rows, &mut removes, &mut adds);

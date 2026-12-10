@@ -64,6 +64,33 @@ impl Target {
         }
     }
 
+    pub fn encode(&self) -> String {
+        match self {
+            Target::Rex { session, block } => format!("rex\t{}\t{}", session, block),
+            Target::Tmux { pane } => format!("tmux\t{}", pane),
+            Target::NewTab => "newtab".to_string(),
+            Target::Inbox => "inbox".to_string(),
+            Target::Clipboard => "clipboard".to_string(),
+        }
+    }
+
+    pub fn decode(raw: &str) -> Option<Target> {
+        let mut parts = raw.split('\t');
+        match parts.next()? {
+            "rex" => {
+                let session = parts.next()?.to_string();
+                let block = parts.next()?.to_string();
+                Some(Target::Rex { session, block })
+            }
+            "tmux" => Some(Target::Tmux {
+                pane: parts.next()?.to_string(),
+            }),
+            "newtab" => Some(Target::NewTab),
+            "inbox" => Some(Target::Inbox),
+            "clipboard" => Some(Target::Clipboard),
+            _ => None,
+        }
+    }
 
 }
 

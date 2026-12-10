@@ -5,7 +5,7 @@ use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{
-    Block, BorderType, Borders, Clear, List, ListItem, ListState, Paragraph,
+    Block, BorderType, Borders, Clear, List, ListItem, ListState, Paragraph, Wrap,
 };
 use ratatui::Frame;
 
@@ -50,11 +50,12 @@ fn mode_accent(mode: &Mode) -> Color {
         Mode::Visual => Color::LightYellow,
         Mode::StashPicker => Color::LightBlue,
         Mode::StashTitle => Color::LightCyan,
+        Mode::Palette => Color::LightCyan,
         Mode::Normal => Color::Gray,
     }
 }
 
-fn field_lines<'a>(value: &str, width: usize, accent: Color) -> Vec<Line<'a>> {
+pub(crate) fn field_lines<'a>(value: &str, width: usize, accent: Color) -> Vec<Line<'a>> {
     let inner = width.saturating_sub(4).max(8);
     let text_width = inner.saturating_sub(2);
     let mut rows: Vec<String> = Vec::new();
@@ -97,6 +98,10 @@ fn field_lines<'a>(value: &str, width: usize, accent: Color) -> Vec<Line<'a>> {
     lines
 }
 
+pub(crate) fn action_key(app: &App, action: &str) -> String {
+    app.config.keys.get(action).cloned().unwrap_or_default()
+}
+
 fn footer_hint<'a>(keys: &[(&str, &str)], accent: Color) -> Line<'a> {
     let mut spans = Vec::new();
     for (index, (key, label)) in keys.iter().enumerate() {
@@ -116,7 +121,7 @@ fn footer_hint<'a>(keys: &[(&str, &str)], accent: Color) -> Line<'a> {
     }
     Line::from(spans)
 }
-fn section_color(section: Section) -> Color {
+pub(crate) fn section_color(section: Section) -> Color {
     match section {
         Section::Staged => Color::Green,
         Section::Unstaged => Color::Yellow,
@@ -174,6 +179,59 @@ fn prefix_style(kind: LineKind) -> Style {
     }
 }
 
+fn add_tint(app: &App) -> Color {
+    if app.config.light {
+        Color::Rgb(198, 232, 198)
+    } else {
+        Color::Rgb(24, 58, 32)
+    }
+}
+
+fn remove_tint(app: &App) -> Color {
+    if app.config.light {
+        Color::Rgb(240, 205, 205)
+    } else {
+        Color::Rgb(70, 26, 30)
+    }
+}
+
+fn emphasis_spans(
+    app: &App,
+    text: &str,
+    style: Style,
+    kind: LineKind,
+    ranges: &[(usize, usize)],
+) -> Vec<Span<'static>> {
+    let tint = match kind {
+        LineKind::Add => add_tint(app),
+        _ => remove_tint(app),
+    };
+    let chars: Vec<char> = text.chars().collect();
+    let mut spans = Vec::new();
+    let mut cursor = 0;
+    for (start, end) in ranges {
+        let start = (*start).min(chars.len());
+        let end = (*end).min(chars.len());
+        if start > cursor {
+            spans.push(Span::styled(
+                chars[cursor..start].iter().collect::<String>(),
+                style,
+            ));
+        }
+        if end > start {
+            spans.push(Span::styled(
+                chars[start..end].iter().collect::<String>(),
+                style.bg(tint),
+            ));
+        }
+        cursor = cursor.max(end);
+    }
+    if cursor < chars.len() {
+        spans.push(Span::styled(chars[cursor..].iter().collect::<String>(), style));
+    }
+    spans
+}
+
 fn text_spans(
     app: &App,
     key: &str,
@@ -181,7 +239,14 @@ fn text_spans(
     text: &str,
     style: Style,
     kind: LineKind,
+    emphasis: Option<&Vec<(usize, usize)>>,
 ) -> Vec<Span<'static>> {
+    if matches!(kind, LineKind::Add | LineKind::Remove)
+        && let Some(ranges) = emphasis
+        && !ranges.is_empty()
+    {
+        return emphasis_spans(app, text, style, kind, ranges);
+    }
     if kind == LineKind::Context
         && let Some(tokens) = app.tokens.get(key).and_then(|lines| lines.get(index))
             && !tokens.is_empty() {
@@ -212,10 +277,12 @@ fn split_cell_line(
     app: &App,
     key: &str,
     doc_index: usize,
+    cell_index: usize,
     cell: Option<&SplitCell>,
     highlight: bool,
     mark_count: usize,
     show_blame: bool,
+    emphasis: &std::collections::HashMap<usize, Vec<(usize, usize)>>,
 ) -> Line<'static> {
     let Some(cell) = cell else {
         return Line::from(Span::styled("~", Style::default().fg(Color::DarkGray)));
@@ -292,7 +359,15 @@ fn split_cell_line(
         Span::styled(number, number_style),
         Span::styled(prefix.to_string(), prefix_span_style),
     ];
-    spans.extend(text_spans(app, key, doc_index, &cell.text, style, cell.kind));
+    spans.extend(text_spans(
+        app,
+        key,
+        doc_index,
+        &cell.text,
+        style,
+        cell.kind,
+        emphasis.get(&cell_index),
+    ));
     if show_blame && let Some(span) = blame_span(app) {
         spans.push(span);
     }
@@ -302,6 +377,7 @@ fn split_cell_line(
 fn split_panes(app: &App, doc: &DiffDoc, rows: &[SplitRow], key: &str) -> (Vec<Line<'static>>, Vec<Line<'static>>) {
     let mut left = Vec::new();
     let mut right = Vec::new();
+    let emphasis = crate::diff::pair_word_changes(doc);
     for row in rows {
         let highlight = row.doc_index == app.cursor;
         let number = row
@@ -318,19 +394,23 @@ fn split_panes(app: &App, doc: &DiffDoc, rows: &[SplitRow], key: &str) -> (Vec<L
             app,
             key,
             row.doc_index,
+            row.left.as_ref().map(|cell| cell.index).unwrap_or(row.doc_index),
             row.left.as_ref(),
             highlight,
             mark_count,
             false,
+            &emphasis,
         ));
         right.push(split_cell_line(
             app,
             key,
             row.doc_index,
+            row.right.as_ref().map(|cell| cell.index).unwrap_or(row.doc_index),
             row.right.as_ref(),
             highlight,
             mark_count,
             highlight,
+            &emphasis,
         ));
     }
     (left, right)
@@ -339,6 +419,7 @@ fn split_panes(app: &App, doc: &DiffDoc, rows: &[SplitRow], key: &str) -> (Vec<L
 fn diff_lines(app: &App, doc: &DiffDoc, key: &str) -> Vec<Line<'static>> {
     let hits: std::collections::HashSet<usize> =
         app.search_hits.iter().copied().collect();
+    let emphasis = crate::diff::pair_word_changes(doc);
     doc.lines
         .iter()
         .enumerate()
@@ -418,7 +499,15 @@ fn diff_lines(app: &App, doc: &DiffDoc, key: &str) -> Vec<Line<'static>> {
                 Span::styled(number, number_style),
                 Span::styled(prefix.to_string(), prefix_span_style),
             ];
-            spans.extend(text_spans(app, key, index, &line.text, style, line.kind));
+            spans.extend(text_spans(
+                app,
+                key,
+                index,
+                &line.text,
+                style,
+                line.kind,
+                emphasis.get(&index),
+            ));
             if index == app.cursor && let Some(span) = blame_span(app) {
                 spans.push(span);
             }
@@ -436,6 +525,7 @@ fn draw_files(frame: &mut Frame, app: &App, area: Rect) {
         .map(|(index, entry)| {
             let selected = index == app.selected;
             let marker = if selected { ">" } else { " " };
+            let reviewed = app.session.is_reviewed(&app.review_key, &entry.path);
             let color = section_color(entry.section);
             let comment_count = app
                 .comments
@@ -447,6 +537,11 @@ fn draw_files(frame: &mut Frame, app: &App, area: Rect) {
                 Style::default().fg(color).add_modifier(Modifier::BOLD)
             } else {
                 Style::default().fg(color)
+            };
+            let path_style = if reviewed {
+                path_style.add_modifier(Modifier::DIM)
+            } else {
+                path_style
             };
             let mut spans = vec![
                 Span::styled(
@@ -466,6 +561,15 @@ fn draw_files(frame: &mut Frame, app: &App, area: Rect) {
                 Span::styled(
                     format!("{:>2}", entry.status),
                     Style::default().fg(status_color(&entry.status)),
+                ),
+                Span::raw(" "),
+                Span::styled(
+                    if reviewed { "✓" } else { " " },
+                    if reviewed {
+                        Style::default().fg(Color::Green).add_modifier(Modifier::BOLD)
+                    } else {
+                        Style::default().fg(Color::DarkGray)
+                    },
                 ),
                 Span::raw(" "),
                 Span::styled(entry.path.clone(), path_style),
@@ -512,6 +616,9 @@ fn draw_files(frame: &mut Frame, app: &App, area: Rect) {
     let mut state = ListState::default();
     state.select(Some(app.selected));
     frame.render_stateful_widget(list, area, &mut state);
+    app.files_area
+        .set(Some((area.x, area.y, area.width, area.height)));
+    app.files_offset.set(state.offset());
 }
 
 fn draw_diff(frame: &mut Frame, app: &App, area: Rect) {
@@ -566,10 +673,12 @@ fn draw_diff(frame: &mut Frame, app: &App, area: Rect) {
             columns[1],
         );
     } else {
-        frame.render_widget(
-            Paragraph::new(diff_lines(app, doc, &key)).scroll((offset, 0)),
-            inner,
-        );
+        let mut paragraph =
+            Paragraph::new(diff_lines(app, doc, &key)).scroll((offset, app.h_scroll_or_wrap()));
+        if app.wrap {
+            paragraph = paragraph.wrap(Wrap { trim: false });
+        }
+        frame.render_widget(paragraph, inner);
     }
 }
 
@@ -635,7 +744,11 @@ fn draw_comments(frame: &mut Frame, app: &App, area: Rect) {
         .iter()
         .enumerate()
         .map(|(index, comment)| {
-            let state = if comment.sent {
+            let state = if comment.resolved {
+                "resolved"
+            } else if comment.addressed {
+                "fixed?"
+            } else if comment.sent {
                 "sent"
             } else if comment.orphan {
                 "orphan"
@@ -676,7 +789,8 @@ fn draw_comments(frame: &mut Frame, app: &App, area: Rect) {
         })
         .collect();
     let title = format!(
-        "Comments ({}){}",
+        "Comments  {} open · {} unsent{}",
+        app.comments.unresolved().len(),
         app.comments.unsent().len(),
         if focused { "  ·  focused" } else { "" }
     );
@@ -879,121 +993,10 @@ fn draw_footer(frame: &mut Frame, app: &App, area: Rect) {
 }
 
 fn draw_overlay(frame: &mut Frame, app: &App) {
+    let Some((title, width_pct, base_height, keys)) = crate::ui_overlay::frame(app) else {
+        return;
+    };
     let accent = mode_accent(&app.mode);
-    let (title, width_pct, base_height, keys): (&str, u16, u16, Vec<(&str, &str)>) =
-        match app.mode {
-        Mode::CommentInput => (
-            if app.editing_id.is_some() {
-                " Edit comment "
-            } else {
-                " New comment "
-            },
-            64,
-            10,
-            vec![("Enter", "save"), ("C-j / S-Enter", "new line"), ("Esc", "cancel")],
-        ),
-        Mode::CommitInput => (
-            " Commit message ",
-            64,
-            10,
-            vec![("Enter", "commit"), ("C-j / S-Enter", "new line"), ("Esc", "cancel")],
-        ),
-        Mode::Confirm => (
-            " Confirm ",
-            58,
-            8,
-            vec![("Enter", "confirm"), ("Esc", "cancel")],
-        ),
-        Mode::TargetPicker => (
-            " Where to send ",
-            76,
-            (app.candidates.len() as u16 + 7).min(24),
-            vec![("Enter", "send"), ("Esc", "cancel")],
-        ),
-        Mode::Help => (
-            " Keys ",
-            84,
-            (app.config.keys.len().div_ceil(2) as u16 + 6).min(34),
-            vec![("?", "close")],
-        ),
-        Mode::FilePicker => (
-            " Jump to file ",
-            78,
-            (app.file_matches.len() as u16 + 9).min(30),
-            vec![("Enter", "jump"), ("Esc", "cancel")],
-        ),
-        Mode::PendingG => (
-            " Git commands ",
-            72,
-            (app
-                .config
-                .keys
-                .values()
-                .filter(|key| key.starts_with('g') && key.len() > 1)
-                .count() as u16
-                / 2
-                + 12)
-                .min(28),
-            vec![("Esc", "cancel")],
-        ),
-        Mode::History => (
-            " Commit history ",
-            84,
-            26,
-            vec![("↑/↓", "select"), ("Enter", "close"), ("Esc", "close")],
-        ),
-        Mode::DiffSearch => (
-            " Search in diff ",
-            72,
-            9,
-            vec![("Enter", "close"), ("n/N", "next/prev"), ("Esc", "close")],
-        ),
-        Mode::CommandOutput => (
-            " Command output ",
-            84,
-            24,
-            vec![("Esc", "close")],
-        ),
-        Mode::BranchInput => (
-            " New branch from base ",
-            64,
-            10,
-            vec![("Enter", "create"), ("Esc", "cancel")],
-        ),
-        Mode::BasePicker => (
-            " Choose base branch ",
-            62,
-            (app.base_branches.len() as u16 + 9).clamp(12, 26),
-            vec![("Enter", "select"), ("Esc", "cancel")],
-        ),
-        Mode::RenameInput => (
-            " Rename branch ",
-            64,
-            10,
-            vec![("Enter", "continue"), ("Esc", "cancel")],
-        ),
-        Mode::Loading => (
-            " Working ",
-            62,
-            8,
-            vec![("Esc", "wait")],
-        ),
-        Mode::StashPicker => (
-            " Pop which stash ",
-            76,
-            (app.stashes.len() as u16 + 7).min(24),
-            vec![("j/k", "move"), ("Enter", "pop"), ("Esc", "cancel")],
-        ),
-        Mode::StashTitle => (
-            " Stash title ",
-            64,
-            9,
-            vec![("Enter", "stash"), ("Esc", "cancel")],
-        ),
-        Mode::Visual => return,
-        Mode::CommentPanel | Mode::PullPanel => return,
-        Mode::Normal => return,
-        };
     let height = if app.mode == Mode::CommentInput || app.mode == Mode::CommitInput {
         let extra = app.input.lines().count().saturating_sub(1) as u16;
         base_height.saturating_add(extra).min(30)
@@ -1015,548 +1018,16 @@ fn draw_overlay(frame: &mut Frame, app: &App) {
         .style(Style::default());
     let inner = block.inner(area);
     frame.render_widget(block, area);
-    let field_width = inner.width as usize;
-    let mut lines: Vec<Line<'static>> = Vec::new();
-    match app.mode {
-        Mode::Visual => return,
-        Mode::StashTitle => {
-            lines.push(Line::from(Span::styled(
-                "Stash the working tree (including untracked) under this title.",
-                Style::default().fg(Color::Gray),
-            )));
-            lines.push(Line::from(""));
-            lines.push(Line::from(vec![
-                Span::styled("> ", Style::default().fg(accent)),
-                Span::raw(app.input.clone()),
-                Span::styled("▏", Style::default().fg(accent)),
-            ]));
-            lines.push(Line::from(""));
-            lines.push(Line::from(Span::styled(
-                if app.input.trim().is_empty() {
-                    "empty title uses \"diffnote stash\""
-                } else {
-                    ""
-                },
-                Style::default().fg(Color::DarkGray),
-            )));
-        }
-        Mode::StashPicker => {
-            lines.push(Line::from(Span::styled(
-                "Choose a stash to pop into the working tree.",
-                Style::default().fg(Color::Gray),
-            )));
-            lines.push(Line::from(""));
-            for (index, (reference, message)) in app.stashes.iter().enumerate() {
-                let selected = index == app.stash_pick;
-                lines.push(Line::from(vec![
-                    Span::styled(
-                        if selected { "▸ " } else { "  " },
-                        Style::default().fg(if selected { accent } else { Color::DarkGray }),
-                    ),
-                    Span::styled(
-                        format!("{:<10}", reference),
-                        Style::default().fg(Color::Cyan),
-                    ),
-                    Span::styled(
-                        message.clone(),
-                        if selected {
-                            Style::default().fg(Color::White).add_modifier(Modifier::BOLD)
-                        } else {
-                            Style::default().fg(Color::Gray)
-                        },
-                    ),
-                ]));
-            }
-        }
-        Mode::CommentInput | Mode::CommitInput => {
-            let label = if app.mode == Mode::CommentInput {
-                if app.editing_id.is_some() {
-                    "Edit this comment. It will be queued again."
-                } else {
-                    "Comment on the selected diff line."
-                }
-            } else {
-                "Message for the staged changes."
-            };
-            lines.push(Line::from(Span::styled(
-                label,
-                Style::default().fg(Color::Gray),
-            )));
-            lines.push(Line::from(""));
-            lines.extend(field_lines(&app.input, field_width, accent));
-            lines.push(Line::from(""));
-            lines.push(Line::from(vec![
-                Span::styled("·", Style::default().fg(Color::DarkGray)),
-                Span::styled(
-                    format!(" {} chars", app.input.chars().count()),
-                    Style::default().fg(Color::DarkGray),
-                ),
-            ]));
-        }
-        Mode::Confirm => {
-            let (head, sub) = match app.confirm_action.as_deref() {
-                Some("stage_all") => (
-                    "Stage every changed file?".to_string(),
-                    "This adds all files to the index.".to_string(),
-                ),
-                Some("unstage_all") => (
-                    "Unstage every staged file?".to_string(),
-                    "Your working files are not changed.".to_string(),
-                ),
-                Some("pull") => (
-                    "Pull into this branch?".to_string(),
-                    "Runs git pull against the configured upstream.".to_string(),
-                ),
-                Some("push") => (
-                    "Push this branch to origin?".to_string(),
-                    format!("Runs git push -u origin {}.", app.branch_state.current),
-                ),
-                Some("force_push") => (
-                    "Force-with-lease push to origin?".to_string(),
-                    format!(
-                        "Runs git push -u origin {} --force-with-lease. Rewrites remote history.",
-                        app.branch_state.current
-                    ),
-                ),
-                Some("abort_op") => (
-                    "Abort the operation?".to_string(),
-                    "Drops the in-progress merge, rebase, cherry-pick, or revert and every conflict resolution you made.".to_string(),
-                ),
-                Some(action) if action.starts_with("rename:") => (
-                    "Rename the current branch?".to_string(),
-                    "Only the local branch name changes.".to_string(),
-                ),
-                Some(action) if action.starts_with("discard:") => (
-                    "Throw away every change in this file?".to_string(),
-                    "Runs git restore, or git clean for an untracked file. The changes cannot be recovered.".to_string(),
-                ),
-                _ => (
-                    "The tree changed since the last render.".to_string(),
-                    "Refresh with r, or commit anyway.".to_string(),
-                ),
-            };
-            let head_color = if app.confirm_action.as_deref() == Some("force_push")
-                || app.confirm_action.as_deref() == Some("abort_op")
-                || app
-                    .confirm_action
-                    .as_deref()
-                    .is_some_and(|action| action.starts_with("discard:"))
-            {
-                Color::Red
-            } else {
-                Color::Yellow
-            };
-            lines.push(Line::from(Span::styled(
-                head,
-                Style::default().fg(head_color).add_modifier(Modifier::BOLD),
-            )));
-            lines.push(Line::from(""));
-            lines.push(Line::from(Span::styled(
-                sub,
-                Style::default().fg(Color::Gray),
-            )));
-            lines.push(Line::from(""));
-        }
-        Mode::TargetPicker => {
-            let hint = if app.pending_send {
-                "Choose a destination for your comments."
-            } else {
-                "Choose the default target."
-            };
-            lines.push(Line::from(Span::styled(
-                hint,
-                Style::default().fg(Color::Gray),
-            )));
-            lines.push(Line::from(""));
-            for (index, candidate) in app.candidates.iter().enumerate() {
-                let selected = index == app.selected_target;
-                let marker = if selected { "▸" } else { " " };
-                let marker_style = if selected {
-                    Style::default().fg(accent).add_modifier(Modifier::BOLD)
-                } else {
-                    Style::default().fg(Color::DarkGray)
-                };
-                let label_style = if selected {
-                    Style::default().fg(Color::White).add_modifier(Modifier::BOLD)
-                } else {
-                    Style::default().fg(Color::Gray)
-                };
-                let mut spans = vec![
-                    Span::styled(marker, marker_style),
-                    Span::raw(" "),
-                    Span::styled(candidate.label.clone(), label_style),
-                ];
-                if candidate.active {
-                    spans.push(Span::styled(
-                        "  active",
-                        Style::default().fg(Color::Green),
-                    ));
-                }
-                lines.push(Line::from(spans));
-            }
-            lines.push(Line::from(""));
-        }
-        Mode::Help => {
-            let mut entries: Vec<(&String, &String)> = app.config.keys.iter().collect();
-            entries.sort_by(|a, b| a.0.cmp(b.0));
-            let half = entries.len().div_ceil(2);
-            for row in 0..half {
-                let mut spans = Vec::new();
-                for column in 0..2 {
-                    let Some((action, key)) = entries.get(row + column * half) else {
-                        continue;
-                    };
-                    if column > 0 {
-                        spans.push(Span::raw("   "));
-                    }
-                    spans.push(Span::styled(
-                        format!(" {:>8} ", key),
-                        Style::default()
-                            .fg(accent)
-                            .add_modifier(Modifier::BOLD),
-                    ));
-                    spans.push(Span::styled(
-                        format!("  {:<22}", action),
-                        Style::default().fg(Color::Gray),
-                    ));
-                }
-                lines.push(Line::from(spans));
-            }
-            lines.push(Line::from(""));
-        }
-        Mode::FilePicker => {
-            lines.push(Line::from(Span::styled(
-                format!(
-                    "Type a filename  ·  {} of {} files",
-                    app.file_matches.len(),
-                    app.snapshot.files.len()
-                ),
-                Style::default().fg(Color::Gray),
-            )));
-            lines.push(Line::from(""));
-            lines.extend(field_lines(&app.file_query, field_width, accent));
-            lines.push(Line::from(""));
-            let visible = (height as usize).saturating_sub(9).min(app.file_matches.len());
-            let start = app
-                .file_pick
-                .saturating_sub(visible.saturating_sub(1));
-            for (position, &index) in app.file_matches[start..].iter().take(visible).enumerate() {
-                let selected = start + position == app.file_pick;
-                let entry = &app.snapshot.files[index];
-                let marker = if selected { "▸" } else { " " };
-                lines.push(Line::from(vec![
-                    Span::styled(
-                        marker,
-                        if selected {
-                            Style::default().fg(accent).add_modifier(Modifier::BOLD)
-                        } else {
-                            Style::default().fg(Color::DarkGray)
-                        },
-                    ),
-                    Span::raw(" "),
-                    Span::styled(
-                        entry.section.title(),
-                        Style::default().fg(section_color(entry.section)),
-                    ),
-                    Span::raw(" "),
-                    Span::styled(
-                        entry.path.clone(),
-                        if selected {
-                            Style::default()
-                                .fg(Color::White)
-                                .add_modifier(Modifier::BOLD)
-                        } else {
-                            Style::default().fg(Color::Gray)
-                        },
-                    ),
-                ]));
-            }
-            lines.push(Line::from(""));
-        }
-        Mode::PendingG => {
-            lines.push(Line::from(Span::styled(
-                "Git commands",
-                Style::default().fg(Color::Gray),
-            )));
-            lines.push(Line::from(""));
-            let mut entries: Vec<(String, String)> = app
-                .config
-                .keys
-                .iter()
-                .filter(|(_, key)| key.starts_with('g') && key.len() > 1)
-                .map(|(action, key)| (key.clone(), action.clone()))
-                .collect();
-            entries.sort_by(|a, b| {
-                git_group(&a.1)
-                    .cmp(&git_group(&b.1))
-                    .then(a.0.cmp(&b.0))
-            });
-            let mut groups: Vec<(usize, Vec<(String, String)>)> = Vec::new();
-            for (key, action) in entries {
-                let group = git_group(&action);
-                match groups.last_mut() {
-                    Some((current, items)) if *current == group => items.push((key, action)),
-                    _ => groups.push((group, vec![(key, action)])),
-                }
-            }
-            for (group, items) in groups.iter() {
-                lines.push(Line::from(Span::styled(
-                    format!(" {}", GIT_GROUPS[*group]),
-                    Style::default()
-                        .fg(Color::DarkGray)
-                        .add_modifier(Modifier::BOLD),
-                )));
-                let half = items.len().div_ceil(2);
-                for row in 0..half {
-                    let mut spans = Vec::new();
-                    for item in [items.get(row), items.get(row + half)] {
-                        match item {
-                            Some((key, action)) => {
-                                spans.push(Span::styled(
-                                    format!(" {:<3}", key),
-                                    Style::default().fg(accent).add_modifier(Modifier::BOLD),
-                                ));
-                                spans.push(Span::styled(
-                                    format!("{:<17}", action),
-                                    Style::default().fg(Color::Gray),
-                                ));
-                            }
-                            None => spans.push(Span::raw(" ".repeat(20))),
-                        }
-                    }
-                    lines.push(Line::from(spans));
-                }
-            }
-            lines.push(Line::from(""));
-        }
-        Mode::History => {
-            let rows = Layout::default()
-                .direction(Direction::Vertical)
-                .constraints([Constraint::Min(4), Constraint::Length(1)])
-                .split(inner);
-            let columns = Layout::default()
-                .direction(Direction::Horizontal)
-                .constraints([Constraint::Percentage(42), Constraint::Percentage(58)])
-                .split(rows[0]);
-            let visible = columns[0].height as usize;
-            let mut list_lines: Vec<Line<'static>> = Vec::new();
-            let mut line_of_pick = 0usize;
-            let mut last_date = String::new();
-            for (index, entry) in app.history.iter().enumerate() {
-                if entry.date != last_date {
-                    list_lines.push(Line::from(vec![
-                        Span::styled("  ── ", Style::default().fg(Color::DarkGray)),
-                        Span::styled(
-                            entry.date.clone(),
-                            Style::default()
-                                .fg(Color::LightBlue)
-                                .add_modifier(Modifier::BOLD),
-                        ),
-                        Span::styled(" ──", Style::default().fg(Color::DarkGray)),
-                    ]));
-                    last_date = entry.date.clone();
-                }
-                if index == app.history_pick {
-                    line_of_pick = list_lines.len();
-                }
-                let selected = index == app.history_pick;
-                let marker = if selected { "▸" } else { " " };
-                list_lines.push(Line::from(vec![
-                    Span::styled(
-                        marker,
-                        if selected {
-                            Style::default().fg(accent)
-                        } else {
-                            Style::default().fg(Color::DarkGray)
-                        },
-                    ),
-                    Span::raw(" "),
-                    Span::styled(entry.sha.clone(), Style::default().fg(Color::Yellow)),
-                    Span::raw(" "),
-                    Span::styled(
-                        entry.subject.clone(),
-                        if selected {
-                            Style::default()
-                                .fg(Color::White)
-                                .add_modifier(Modifier::BOLD)
-                        } else {
-                            Style::default().fg(Color::Gray)
-                        },
-                    ),
-                ]));
-                if selected {
-                    list_lines.push(Line::from(Span::styled(
-                        format!("    {} · {}", entry.author, entry.date),
-                        Style::default().fg(Color::DarkGray),
-                    )));
-                }
-            }
-            let offset = if line_of_pick >= visible {
-                line_of_pick - visible + 1
-            } else {
-                0
-            };
-            frame.render_widget(
-                Paragraph::new(list_lines).scroll((offset as u16, 0)),
-                columns[0],
-            );
-            let mut diff_lines: Vec<Line<'static>> = Vec::new();
-            if let Some(entry) = app.history.get(app.history_pick) {
-                diff_lines.push(Line::from(vec![
-                    Span::styled(
-                        entry.sha.clone(),
-                        Style::default().fg(Color::Yellow),
-                    ),
-                    Span::styled(
-                        format!("  {}", entry.subject),
-                        Style::default().fg(Color::White),
-                    ),
-                ]));
-                diff_lines.push(Line::from(""));
-            }
-            if let Some(doc) = &app.history_diff {
-                for diff_line in &doc.lines {
-                    let (prefix, color) = match diff_line.kind {
-                        LineKind::Header => ("  ", Color::DarkGray),
-                        LineKind::Hunk => ("", Color::Cyan),
-                        LineKind::Context => ("  ", Color::Gray),
-                        LineKind::Add => ("+ ", Color::Green),
-                        LineKind::Remove => ("- ", Color::Red),
-                        LineKind::Conflict => ("! ", Color::LightYellow),
-                    };
-                    diff_lines.push(Line::from(Span::styled(
-                        format!("{}{}", prefix, diff_line.text),
-                        Style::default().fg(color),
-                    )));
-                }
-            } else {
-                diff_lines.push(Line::from(Span::styled(
-                    "no diff",
-                    Style::default().fg(Color::DarkGray),
-                )));
-            }
-            frame.render_widget(
-                Paragraph::new(diff_lines).scroll((app.history_scroll as u16, 0)),
-                columns[1],
-            );
-            let hint = Line::from(vec![
-                Span::styled(
-                    format!("  {}/{}", app.history_pick + 1, app.history.len()),
-                    Style::default().fg(Color::LightBlue),
-                ),
-                Span::styled("   ", Style::default()),
-                Span::styled("↑/↓", Style::default().fg(accent)),
-                Span::styled(" select   ", Style::default().fg(Color::Gray)),
-                Span::styled("J/K", Style::default().fg(accent)),
-                Span::styled(" scroll diff   ", Style::default().fg(Color::Gray)),
-                Span::styled("Enter/Esc", Style::default().fg(accent)),
-                Span::styled(" close", Style::default().fg(Color::Gray)),
-            ]);
-            frame.render_widget(Paragraph::new(hint), rows[1]);
-            return;
-        }
-        Mode::DiffSearch => {
-            lines.push(Line::from(Span::styled(
-                format!("{} match(es)", app.search_hits.len()),
-                Style::default().fg(Color::Gray),
-            )));
-            lines.push(Line::from(""));
-            lines.extend(field_lines(&app.search_query, field_width, accent));
-            lines.push(Line::from(""));
-        }
-        Mode::CommandOutput => {
-            lines.push(Line::from(Span::styled(
-                app.command_title.clone(),
-                Style::default().fg(Color::LightBlue),
-            )));
-            lines.push(Line::from(""));
-            let body = if app.command_output.trim().is_empty() {
-                "(no output)".to_string()
-            } else {
-                app.command_output.clone()
-            };
-            for text in body.lines() {
-                lines.push(Line::from(Span::styled(
-                    text.to_string(),
-                    Style::default().fg(Color::Gray),
-                )));
-            }
-        }
-        Mode::BranchInput => {
-            lines.push(Line::from(Span::styled(
-                format!("Create a branch from '{}'", app.config.base_branch),
-                Style::default().fg(Color::Gray),
-            )));
-            lines.push(Line::from(""));
-            lines.extend(field_lines(&app.branch_input, field_width, accent));
-            lines.push(Line::from(""));
-        }
-        Mode::BasePicker => {
-            lines.push(Line::from(Span::styled(
-                format!("Comparing against '{}'", app.config.base_branch),
-                Style::default().fg(Color::Gray),
-            )));
-            lines.push(Line::from(""));
-            let visible = (height as usize).saturating_sub(7).min(app.base_branches.len()).max(1);
-            let start = app.base_pick.saturating_sub(visible.saturating_sub(1));
-            for (position, name) in app.base_branches[start..].iter().take(visible).enumerate() {
-                let selected = start + position == app.base_pick;
-                let marker = if selected { "▸" } else { " " };
-                lines.push(Line::from(vec![
-                    Span::styled(
-                        marker,
-                        if selected {
-                            Style::default().fg(accent)
-                        } else {
-                            Style::default().fg(Color::DarkGray)
-                        },
-                    ),
-                    Span::raw(" "),
-                    Span::styled(
-                        name.clone(),
-                        if selected {
-                            Style::default()
-                                .fg(Color::White)
-                                .add_modifier(Modifier::BOLD)
-                        } else {
-                            Style::default().fg(Color::Gray)
-                        },
-                    ),
-                    if name == &app.config.base_branch {
-                        Span::styled("  current", Style::default().fg(Color::Green))
-                    } else {
-                        Span::raw("")
-                    },
-                ]));
-            }
-            lines.push(Line::from(""));
-        }
-        Mode::RenameInput => {
-            lines.push(Line::from(Span::styled(
-                format!("Rename '{}' to:", app.branch_state.current),
-                Style::default().fg(Color::Gray),
-            )));
-            lines.push(Line::from(""));
-            lines.extend(field_lines(&app.rename_input, field_width, accent));
-            lines.push(Line::from(""));
-        }
-        Mode::Loading => {
-            lines.push(Line::from(Span::styled(
-                "Running git command, please wait...",
-                Style::default().fg(Color::LightGreen).add_modifier(Modifier::BOLD),
-            )));
-            lines.push(Line::from(""));
-            lines.push(Line::from(Span::styled(
-                app.loading_label.clone(),
-                Style::default().fg(Color::Gray),
-            )));
-            lines.push(Line::from(""));
-        }
-        Mode::CommentPanel | Mode::PullPanel => return,
-        Mode::Normal => return,
+    let ctx = crate::ui_overlay::Ctx {
+        app,
+        inner,
+        height,
+        accent,
+    };
+    if let Some(mut lines) = crate::ui_overlay::body(frame, &ctx) {
+        lines.push(footer_hint(&keys, accent));
+        frame.render_widget(Paragraph::new(lines), inner);
     }
-    lines.push(footer_hint(&keys, accent));
-    frame.render_widget(Paragraph::new(lines), inner);
 }
 
 pub fn draw(frame: &mut Frame, app: &App) {
@@ -1640,6 +1111,18 @@ pub fn draw(frame: &mut Frame, app: &App) {
                 .add_modifier(Modifier::BOLD),
         ));
     }
+    let (reviewed_done, reviewed_total) = app.reviewed_progress();
+    if reviewed_done > 0 {
+        header_spans.push(sep());
+        header_spans.push(Span::styled(
+            format!("✓ {}/{} reviewed", reviewed_done, reviewed_total),
+            Style::default().fg(if reviewed_done == reviewed_total {
+                Color::Green
+            } else {
+                Color::Yellow
+            }),
+        ));
+    }
     header_spans.push(sep());
     let paired = match &app.target {
         Some(target) => format!("→ {}", target.short_label()),
@@ -1698,7 +1181,7 @@ pub fn draw(frame: &mut Frame, app: &App) {
     }
 }
 
-const GIT_GROUPS: [&str; 6] = [
+pub(crate) const GIT_GROUPS: [&str; 6] = [
     "Staging",
     "Commit & branch",
     "Remote",
@@ -1707,7 +1190,7 @@ const GIT_GROUPS: [&str; 6] = [
     "Other",
 ];
 
-fn git_group(action: &str) -> usize {
+pub(crate) fn git_group(action: &str) -> usize {
     match action {
         "stage" | "stage_all" | "unstage" | "unstage_all" | "stage_hunk" | "discard" => 0,
         "commit" | "branchup" | "rename_branch" | "update_branch" | "pick_base" | "refresh" => 1,

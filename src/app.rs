@@ -1,8 +1,9 @@
-use crate::comments::{CommentStore, Draft, Side};
+use crate::comments::{CommentStore, Draft};
 use crate::config::{Config, SendMode};
 use crate::diff::{DiffDoc, LineKind};
 use crate::git::{self, FileEntry, Section, Snapshot};
 use crate::highlight::Token;
+use crate::session::{SavedDraft, Session};
 use crate::transport::{self, Candidate, Target};
 use anyhow::Result;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -21,6 +22,7 @@ pub enum Scope {
     Branch,
     Staged,
     Worktree,
+    SinceSend,
 }
 
 impl Scope {
@@ -30,6 +32,7 @@ impl Scope {
             Scope::Branch => "branch vs base",
             Scope::Staged => "staged",
             Scope::Worktree => "unstaged",
+            Scope::SinceSend => "since send",
         }
     }
 }
@@ -56,6 +59,7 @@ pub enum Mode {
     StashPicker,
     StashTitle,
     Visual,
+    Palette,
 }
 
 type PendingComment = Draft;
@@ -134,6 +138,8 @@ pub struct App {
     pub visual_anchor: Option<usize>,
     pub tokens: HashMap<String, Vec<Vec<Token>>>,
     pub whole_file: bool,
+    pub wrap: bool,
+    pub extra_context: u32,
     pub stashes: Vec<(String, String)>,
     pub stash_pick: usize,
     pub merge_state: Option<String>,
@@ -146,6 +152,13 @@ pub struct App {
     pub blame_visible: bool,
     pub blame_cache: HashMap<(String, usize), Option<git::Blame>>,
     pub pager: bool,
+    pub session: Session,
+    pub review_key: String,
+    pub palette_query: String,
+    pub palette_pick: usize,
+    pub files_area: std::cell::Cell<Option<(u16, u16, u16, u16)>>,
+    pub files_offset: std::cell::Cell<usize>,
+    pub draft_saved_at: std::cell::Cell<Option<std::time::Instant>>,
 }
 
 pub fn doc_key(entry: &FileEntry) -> String {
@@ -194,8 +207,21 @@ impl App {
         let root = git::root_in(repo).unwrap_or_else(|_| repo.to_path_buf());
         let comments = CommentStore::load(&root);
         let (config, warning) = Config::load();
-        let split = config.split;
-        let show_comments = config.show_comments;
+        let saved = Session::load(&root);
+        let split = saved.split.unwrap_or(config.split);
+        let show_comments = saved.show_comments.unwrap_or(config.show_comments);
+        let whole_file = saved.whole_file.unwrap_or(false);
+        let view = match saved.view.as_deref() {
+            Some("review") => View::Review,
+            _ => View::Git,
+        };
+        let scope = match saved.scope.as_deref() {
+            Some("branch") => Scope::Branch,
+            Some("staged") => Scope::Staged,
+            Some("since_send") => Scope::SinceSend,
+            Some("worktree") => Scope::Worktree,
+            _ => Scope::All,
+        };
         let mut app = App {
             repo: root,
             pending_job: None,
@@ -206,8 +232,8 @@ impl App {
             },
             docs: HashMap::new(),
             hashes: HashMap::new(),
-            view: View::Git,
-            scope: Scope::All,
+            view,
+            scope,
             mode: Mode::Normal,
             selected: 0,
             cursor: 0,
@@ -251,7 +277,9 @@ impl App {
             outside_repo: false,
             visual_anchor: None,
             tokens: HashMap::new(),
-            whole_file: false,
+            whole_file,
+            wrap: saved.wrap.unwrap_or(false),
+            extra_context: saved.extra_context.unwrap_or(0),
             stashes: Vec::new(),
             stash_pick: 0,
             merge_state: None,
@@ -264,8 +292,17 @@ impl App {
             blame_visible: true,
             blame_cache: HashMap::new(),
             pager: false,
+            session: saved,
+            review_key: String::new(),
+            palette_query: String::new(),
+            palette_pick: 0,
+            files_area: std::cell::Cell::new(None),
+            files_offset: std::cell::Cell::new(0),
+            draft_saved_at: std::cell::Cell::new(None),
         };
+        git::ensure_excluded(&app.repo);
         app.refresh()?;
+        app.restore_session();
         app.candidates = transport::candidates(
             &app.repo,
             &app.config.adapters,
@@ -297,7 +334,7 @@ impl App {
         Ok(app)
     }
 
-    fn load_pager(&mut self, raw: String) {
+    pub(crate) fn load_pager(&mut self, raw: String) {
         let path = raw
             .lines()
             .find_map(|line| line.strip_prefix("+++ b/"))
@@ -351,17 +388,27 @@ impl App {
             return Ok(());
         }
         self.outside_repo = false;
-        let base_rev = git::merge_base(&self.repo, &self.config.base_branch)
+        let branch_base = git::merge_base(&self.repo, &self.config.base_branch)
             .unwrap_or_else(|_| self.config.base_branch.clone());
+        let base_rev = match self.scope {
+            Scope::SinceSend => self
+                .session
+                .sent_base
+                .clone()
+                .filter(|sha| !sha.is_empty())
+                .unwrap_or_else(|| branch_base.clone()),
+            _ => branch_base,
+        };
         self.snapshot = match self.scope {
             Scope::All => git::snapshot(&self.repo)?,
-            Scope::Branch => git::snapshot_branch(&self.repo, &base_rev)?,
+            Scope::Branch | Scope::SinceSend => git::snapshot_branch(&self.repo, &base_rev)?,
             Scope::Staged => scoped(git::snapshot(&self.repo)?, &[Section::Staged]),
             Scope::Worktree => scoped(
                 git::snapshot(&self.repo)?,
                 &[Section::Unstaged, Section::Untracked, Section::Unmerged],
             ),
         };
+        self.review_key = format!("{}..{}", base_rev, self.snapshot.head);
         self.docs.clear();
         self.hashes.clear();
         self.blame_cache.clear();
@@ -370,7 +417,11 @@ impl App {
         let entries = self.snapshot.files.clone();
         for entry in &entries {
             let key = doc_key(entry);
-            let context = if self.whole_file { 100_000 } else { 3 };
+            let context = if self.whole_file {
+                100_000
+            } else {
+                3 + self.extra_context as usize
+            };
             let raw = git::diff_text(
                 &self.repo,
                 &entry.path,
@@ -413,11 +464,11 @@ impl App {
         Ok(())
     }
 
-    fn guard(&self) -> bool {
+    pub(crate) fn guard(&self) -> bool {
         git::tree_token(&self.repo) == self.tree_token
     }
 
-    fn report<T>(&mut self, result: Result<T>, success: &str) {
+    pub(crate) fn report<T>(&mut self, result: Result<T>, success: &str) {
         match result {
             Ok(_) => {
                 if let Err(error) = self.refresh() {
@@ -428,6 +479,249 @@ impl App {
             }
             Err(error) => self.status = error.to_string(),
         }
+    }
+
+    pub fn palette_items(&self) -> Vec<String> {
+        let mut items: Vec<String> = self
+            .config
+            .keys
+            .keys()
+            .filter(|action| self.palette_query.is_empty() || subsequence(&self.palette_query, action))
+            .cloned()
+            .collect();
+        items.sort();
+        items
+    }
+
+    pub(crate) fn open_palette(&mut self) {
+        self.palette_query.clear();
+        self.palette_pick = 0;
+        self.mode = Mode::Palette;
+    }
+
+    pub(crate) fn handle_palette(&mut self, pressed: &str, key: KeyEvent) {
+        let items = self.palette_items();
+        if pressed == "Esc" || pressed == self.config.key("cancel") {
+            self.mode = Mode::Normal;
+            return;
+        }
+        if pressed == "Up" || pressed == self.config.key("up") {
+            self.palette_pick = self.palette_pick.saturating_sub(1);
+            return;
+        }
+        if pressed == "Down" || pressed == self.config.key("down") {
+            let max = items.len().saturating_sub(1);
+            self.palette_pick = (self.palette_pick + 1).min(max);
+            return;
+        }
+        if pressed == "Backspace" {
+            self.palette_query.pop();
+            self.palette_pick = 0;
+            return;
+        }
+        if let KeyCode::Char(character) = key.code
+            && !key.modifiers.contains(KeyModifiers::CONTROL)
+        {
+            self.palette_query.push(character);
+            self.palette_pick = 0;
+            return;
+        }
+        if pressed == "Enter" || pressed == self.config.key("confirm") {
+            let Some(action) = items.get(self.palette_pick).cloned() else {
+                return;
+            };
+            self.mode = Mode::Normal;
+            self.dispatch_action(&action);
+        }
+    }
+
+    pub(crate) fn toggle_reviewed_file(&mut self) {
+        let Some(entry) = self.current_file().cloned() else {
+            self.status = "no file selected".to_string();
+            return;
+        };
+        if self.pager || self.review_key.is_empty() {
+            self.status = "review marks need a git repository".to_string();
+            return;
+        }
+        let path = entry.path.clone();
+        let marked = self.session.toggle_reviewed(&self.review_key, &path);
+        self.save_session();
+        self.status = if marked {
+            format!("reviewed: {}", path)
+        } else {
+            format!("unreviewed: {}", path)
+        };
+    }
+
+    pub(crate) fn jump_unreviewed(&mut self) {
+        let total = self.snapshot.files.len();
+        if total == 0 {
+            self.status = "no files to review".to_string();
+            return;
+        }
+        for step in 1..=total {
+            let index = (self.selected + step) % total;
+            let path = &self.snapshot.files[index].path;
+            if !self.session.is_reviewed(&self.review_key, path) {
+                self.selected = index;
+                self.cursor = 0;
+                self.h_scroll = 0;
+                self.status = format!("next unreviewed: {}", path);
+                return;
+            }
+        }
+        self.status = "every file is reviewed".to_string();
+    }
+
+    pub fn handle_mouse(&mut self, mouse: crossterm::event::MouseEvent) {
+        use crossterm::event::{MouseButton, MouseEventKind};
+        if !matches!(self.mode, Mode::Normal | Mode::Visual) {
+            return;
+        }
+        match mouse.kind {
+            MouseEventKind::ScrollDown => self.move_cursor(1),
+            MouseEventKind::ScrollUp => self.move_cursor(-1),
+            MouseEventKind::ScrollRight => self.h_scroll = self.h_scroll.saturating_add(4),
+            MouseEventKind::ScrollLeft => self.h_scroll = self.h_scroll.saturating_sub(4),
+            MouseEventKind::Down(MouseButton::Left) => {
+                let Some((x, y, width, height)) = self.files_area.get() else {
+                    return;
+                };
+                let inside = mouse.column >= x
+                    && mouse.column < x.saturating_add(width)
+                    && mouse.row > y
+                    && mouse.row < y.saturating_add(height);
+                if !inside {
+                    return;
+                }
+                let row = (mouse.row - y - 1) as usize;
+                let index = self.files_offset.get() + row;
+                if index < self.snapshot.files.len() {
+                    self.selected = index;
+                    self.cursor = 0;
+                    self.h_scroll = 0;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    pub fn h_scroll_or_wrap(&self) -> u16 {
+        if self.wrap { 0 } else { self.h_scroll }
+    }
+
+    pub fn reviewed_progress(&self) -> (usize, usize) {
+        let mut seen = std::collections::HashSet::new();
+        let mut done = 0;
+        let mut total = 0;
+        for entry in &self.snapshot.files {
+            if seen.insert(entry.path.as_str()) {
+                total += 1;
+                if self.session.is_reviewed(&self.review_key, &entry.path) {
+                    done += 1;
+                }
+            }
+        }
+        (done, total)
+    }
+
+    pub fn save_session(&mut self) {
+        if self.pager || self.outside_repo {
+            return;
+        }
+        self.session.split = Some(self.split);
+        self.session.show_comments = Some(self.show_comments);
+        self.session.whole_file = Some(self.whole_file);
+        self.session.wrap = Some(self.wrap);
+        self.session.extra_context = Some(self.extra_context);
+        self.session.scope = Some(
+            match self.scope {
+                Scope::All => "all",
+                Scope::Branch => "branch",
+                Scope::Staged => "staged",
+                Scope::Worktree => "worktree",
+                Scope::SinceSend => "since_send",
+            }
+            .to_string(),
+        );
+        self.session.view = Some(
+            match self.view {
+                View::Review => "review",
+                View::Git => "git",
+            }
+            .to_string(),
+        );
+        self.session.target = self.target.as_ref().map(|target| target.encode());
+        self.session.save(&self.repo);
+    }
+
+    pub fn save_draft(&mut self) {
+        if self.pager || self.mode != Mode::CommentInput {
+            return;
+        }
+        let now = std::time::Instant::now();
+        if let Some(last) = self.draft_saved_at.get()
+            && now.duration_since(last) < std::time::Duration::from_millis(500)
+        {
+            return;
+        }
+        self.draft_saved_at.set(Some(now));
+        let draft = self.pending_comment.clone();
+        self.session.draft = draft.map(|draft| SavedDraft {
+            draft,
+            text: self.input.clone(),
+        });
+        self.save_session();
+    }
+    pub(crate) fn record_send(&mut self, sha: &str, payload: Option<String>) {
+        if !sha.is_empty() {
+            self.session.sent_base = Some(sha.to_string());
+        }
+        if let Some(payload) = payload {
+            let dir = self.repo.join(".diffnote");
+            let _ = std::fs::create_dir_all(&dir);
+            let _ = std::fs::write(dir.join("last-send.json"), payload);
+        }
+        self.save_session();
+    }
+
+
+    pub(crate) fn restore_session(&mut self) {
+        if self.pager {
+            return;
+        }
+        if let Some(raw) = self.session.target.clone() {
+            self.target = Target::decode(&raw);
+        }
+        let Some(saved) = self.session.draft.clone() else {
+            return;
+        };
+        if saved.text.trim().is_empty() {
+            return;
+        }
+        let Some(index) = self
+            .snapshot
+            .files
+            .iter()
+            .position(|entry| entry.path == saved.draft.path)
+        else {
+            return;
+        };
+        self.selected = index;
+        let key = doc_key(&self.snapshot.files[index]);
+        if let Some(position) = self.docs.get(&key).and_then(|doc| {
+            doc.lines.iter().position(|line| {
+                line.new_no.or(line.old_no) == Some(saved.draft.line_no)
+                    || line.text == saved.draft.line_text
+            })
+        }) {
+            self.cursor = position;
+        }
+        self.pending_comment = Some(saved.draft);
+        self.input = saved.text;
+        self.mode = Mode::CommentInput;
+        self.status = "restored draft comment".to_string();
     }
 
     pub fn handle_key(&mut self, key: KeyEvent) {
@@ -458,11 +752,12 @@ impl App {
             Mode::StashPicker => self.handle_stash_picker(&pressed),
             Mode::StashTitle => self.handle_stash_title(&pressed),
             Mode::Visual => self.handle_visual(&pressed),
+            Mode::Palette => self.handle_palette(&pressed, key),
             Mode::Loading => {}
         }
     }
 
-    fn handle_normal(&mut self, pressed: &str) {
+    pub(crate) fn handle_normal(&mut self, pressed: &str) {
         if pressed == "Up" || pressed == self.config.key("up") {
             self.move_cursor(-1);
             return;
@@ -494,7 +789,7 @@ impl App {
         self.mode = Mode::Loading;
     }
 
-    fn start_job(&mut self, label: String, job: Box<dyn FnOnce(&Path) -> Result<String> + Send>) {
+    pub(crate) fn start_job(&mut self, label: String, job: Box<dyn FnOnce(&Path) -> Result<String> + Send>) {
         let repo = self.repo.clone();
         let (sender, receiver) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
@@ -503,7 +798,7 @@ impl App {
         self.pending_job = Some((label, receiver));
     }
 
-    fn poll_pending_job(&mut self) {
+    pub(crate) fn poll_pending_job(&mut self) {
         let Some((label, receiver)) = self.pending_job.take() else {
             return;
         };
@@ -630,7 +925,7 @@ impl App {
         }
     }
 
-    fn handle_pending_g(&mut self, pressed: &str) {
+    pub(crate) fn handle_pending_g(&mut self, pressed: &str) {
         if pressed == "Esc" || pressed == self.config.key("cancel") {
             self.mode = Mode::Normal;
             return;
@@ -645,7 +940,7 @@ impl App {
         self.dispatch_action(&action);
     }
 
-    fn dispatch_action(&mut self, action: &str) {
+    pub(crate) fn dispatch_action(&mut self, action: &str) {
         match action {
             "commit" => {
                 self.input.clear();
@@ -672,6 +967,7 @@ impl App {
             "scope_branch" => self.set_scope(Scope::Branch),
             "scope_staged" => self.set_scope(Scope::Staged),
             "scope_worktree" => self.set_scope(Scope::Worktree),
+            "scope_since_send" => self.set_scope(Scope::SinceSend),
             "next_hunk" => self.jump_hunk(1),
             "prev_hunk" => self.jump_hunk(-1),
             "next_file" => self.move_file(1),
@@ -710,11 +1006,29 @@ impl App {
             "force_push" => self.confirm_force_push(),
             "pull" => self.confirm_pull(),
             "toggle_comments" => self.show_comments = !self.show_comments,
+            "toggle_wrap" => {
+                self.wrap = !self.wrap;
+                let state = if self.wrap { "on" } else { "off" };
+                self.status = format!("wrap: {}", state);
+            }
+            "context_more" => {
+                self.extra_context = (self.extra_context + 3).min(300);
+                let _ = self.refresh();
+                self.status = format!("context: {} lines", 3 + self.extra_context);
+            }
+            "context_less" => {
+                self.extra_context = self.extra_context.saturating_sub(3);
+                let _ = self.refresh();
+                self.status = format!("context: {} lines", 3 + self.extra_context);
+            }
             "goto_file" => self.open_file_picker(),
             "focus_comments" => self.focus_comments(),
             "focus_pulls" => self.focus_pulls(),
             "edit_comment" => self.start_edit_comment(),
             "resend_comments" => self.resend_comments(),
+            "palette" => self.open_palette(),
+            "mark_reviewed" => self.toggle_reviewed_file(),
+            "next_unreviewed" => self.jump_unreviewed(),
             "history" => self.open_history(),
             "update_branch" => self.run_update(),
             "branchup" => self.open_branch_input(),
@@ -752,7 +1066,7 @@ impl App {
         }
     }
 
-    fn open_editor(&mut self, placement: transport::EditorPlacement) {
+    pub(crate) fn open_editor(&mut self, placement: transport::EditorPlacement) {
         let Some(entry) = self.current_file().cloned() else {
             self.status = "no file selected".to_string();
             return;
@@ -794,42 +1108,7 @@ impl App {
         }
     }
 
-    fn start_edit_comment(&mut self) {
-        let Some(entry) = self.current_file().cloned() else {
-            self.status = "no file selected".to_string();
-            return;
-        };
-        let line_no = self
-            .current_doc()
-            .and_then(|doc| doc.lines.get(self.cursor))
-            .and_then(|line| line.new_no.or(line.old_no))
-            .unwrap_or(0);
-        let Some(comment) = self
-            .comments
-            .for_line(&entry.path, line_no)
-            .first()
-            .copied()
-        else {
-            self.focus_comments();
-            return;
-        };
-        self.input = comment.text.clone();
-        self.editing_id = Some(comment.id);
-        self.pending_comment = None;
-        self.mode = Mode::CommentInput;
-    }
-
-    fn resend_comments(&mut self) {
-        let count = self.comments.resend_all();
-        let _ = self.comments.save(&self.repo);
-        self.status = if count == 0 {
-            "no sent comments to resend".to_string()
-        } else {
-            format!("{} comment(s) queued again", count)
-        };
-    }
-
-    fn open_history(&mut self) {
+    pub(crate) fn open_history(&mut self) {
         self.history = git::log(&self.repo, 40).unwrap_or_default();
         self.history_pick = 0;
         self.update_history_diff();
@@ -839,7 +1118,7 @@ impl App {
         }
     }
 
-    fn update_history_diff(&mut self) {
+    pub(crate) fn update_history_diff(&mut self) {
         self.history_diff = self
             .history
             .get(self.history_pick)
@@ -847,7 +1126,7 @@ impl App {
             .map(|raw| crate::diff::parse(&raw, "commit"));
     }
 
-    fn handle_history(&mut self, pressed: &str) {
+    pub(crate) fn handle_history(&mut self, pressed: &str) {
         if pressed == "Esc" || pressed == "q" || pressed == self.config.key("quit") {
             self.mode = Mode::Normal;
             return;
@@ -884,14 +1163,14 @@ impl App {
         }
     }
 
-    fn open_search(&mut self) {
+    pub(crate) fn open_search(&mut self) {
         self.search_query.clear();
         self.search_hits.clear();
         self.search_pick = 0;
         self.mode = Mode::DiffSearch;
     }
 
-    fn update_search(&mut self) {
+    pub(crate) fn update_search(&mut self) {
         let query = self.search_query.to_lowercase();
         self.search_hits = match self.current_doc() {
             Some(doc) if !query.is_empty() => doc
@@ -907,7 +1186,7 @@ impl App {
         self.jump_to_match();
     }
 
-    fn jump_to_match(&mut self) {
+    pub(crate) fn jump_to_match(&mut self) {
         if let Some(&index) = self.search_hits.get(self.search_pick) {
             self.cursor = index;
             self.status = format!(
@@ -918,7 +1197,7 @@ impl App {
         }
     }
 
-    fn cycle_match(&mut self, delta: i32) {
+    pub(crate) fn cycle_match(&mut self, delta: i32) {
         if self.search_hits.is_empty() {
             self.status = "no active search".to_string();
             return;
@@ -929,7 +1208,7 @@ impl App {
         self.jump_to_match();
     }
 
-    fn handle_search(&mut self, pressed: &str, key: KeyEvent) {
+    pub(crate) fn handle_search(&mut self, pressed: &str, key: KeyEvent) {
         if pressed == "Esc" || pressed == self.config.key("cancel") {
             self.mode = Mode::Normal;
             return;
@@ -957,19 +1236,6 @@ impl App {
             }
     }
 
-    fn focus_comments(&mut self) {
-        if self.comments.items.is_empty() {
-            self.status = "no comments yet".to_string();
-            return;
-        }
-        if self.comment_pick >= self.comments.items.len() {
-            self.comment_pick = 0;
-        }
-        self.mode = Mode::CommentPanel;
-        self.status = "comments: j/k select, m edit, d delete, Enter jump, Esc back"
-            .to_string();
-    }
-
     pub fn poll_pulls(&mut self) {
         if self.pager {
             return;
@@ -991,7 +1257,7 @@ impl App {
         }
     }
 
-    fn focus_pulls(&mut self) {
+    pub(crate) fn focus_pulls(&mut self) {
         if self.pulls.is_empty() {
             self.pulls_fetcher.force();
             self.status = match &self.pulls_error {
@@ -1009,7 +1275,7 @@ impl App {
             .to_string();
     }
 
-    fn handle_pull_panel(&mut self, pressed: &str) {
+    pub(crate) fn handle_pull_panel(&mut self, pressed: &str) {
         if pressed == "Esc"
             || pressed == "q"
             || pressed == self.config.key("cancel")
@@ -1060,63 +1326,7 @@ impl App {
         }
     }
 
-    fn handle_comment_panel(&mut self, pressed: &str) {
-        if pressed == "Esc"
-            || pressed == "q"
-            || pressed == self.config.key("cancel")
-            || pressed == self.config.key("focus_comments")
-        {
-            self.mode = Mode::Normal;
-            return;
-        }
-        let length = self.comments.items.len();
-        if pressed == "Up" || pressed == self.config.key("up") {
-            self.comment_pick = self.comment_pick.saturating_sub(1);
-            return;
-        }
-        if pressed == "Down" || pressed == self.config.key("down") {
-            self.comment_pick = (self.comment_pick + 1).min(length.saturating_sub(1));
-            return;
-        }
-        let Some(comment) = self.comments.items.get(self.comment_pick).cloned() else {
-            self.mode = Mode::Normal;
-            return;
-        };
-        if pressed == "Enter" || pressed == self.config.key("confirm") {
-            if let Some(index) = self
-                .snapshot
-                .files
-                .iter()
-                .position(|entry| entry.path == comment.path)
-            {
-                self.selected = index;
-                self.cursor = 0;
-            }
-            self.mode = Mode::Normal;
-            self.status = format!("jumped to {}", comment.path);
-            return;
-        }
-        if pressed == self.config.key("edit_comment") {
-            self.input = comment.text.clone();
-            self.editing_id = Some(comment.id);
-            self.pending_comment = None;
-            self.mode = Mode::CommentInput;
-            return;
-        }
-        if pressed == self.config.key("delete") {
-            self.comments.items.retain(|item| item.id != comment.id);
-            let _ = self.comments.save(&self.repo);
-            self.comment_pick = self.comment_pick.min(self.comments.items.len().saturating_sub(1));
-            self.status = "comment deleted".to_string();
-            if self.comments.items.is_empty() {
-                self.mode = Mode::Normal;
-            }
-            return;
-        }
-        self.handle_normal(pressed);
-    }
-
-    fn open_base_picker(&mut self) {
+    pub(crate) fn open_base_picker(&mut self) {
         self.base_branches = git::list_branches(&self.repo).unwrap_or_default();
         self.base_pick = self
             .base_branches
@@ -1129,7 +1339,7 @@ impl App {
         }
     }
 
-    fn handle_base_picker(&mut self, pressed: &str) {
+    pub(crate) fn handle_base_picker(&mut self, pressed: &str) {
         if pressed == "Esc" || pressed == self.config.key("cancel") || pressed == "q" {
             self.mode = Mode::Normal;
             return;
@@ -1152,12 +1362,12 @@ impl App {
         }
     }
 
-    fn open_rename_input(&mut self) {
+    pub(crate) fn open_rename_input(&mut self) {
         self.rename_input.clear();
         self.mode = Mode::RenameInput;
     }
 
-    fn handle_rename_input(&mut self, pressed: &str, key: KeyEvent) {
+    pub(crate) fn handle_rename_input(&mut self, pressed: &str, key: KeyEvent) {
         if pressed == "Esc" || pressed == self.config.key("cancel") {
             self.mode = Mode::Normal;
             return;
@@ -1190,51 +1400,12 @@ impl App {
             }
     }
 
-    fn reject_detached(&mut self) -> bool {
-        if git::is_detached(&self.repo) {
-            self.status = "detached HEAD: switch to a branch first".to_string();
-            true
-        } else {
-            false
-        }
-    }
-
-    fn confirm_push(&mut self) {
-        if self.reject_detached() {
-            return;
-        }
-        self.confirm_action = Some("push".to_string());
-        self.mode = Mode::Confirm;
-        self.status = format!("Push {}?", self.branch_state.current);
-    }
-
-    fn confirm_pull(&mut self) {
-        if self.reject_detached() {
-            return;
-        }
-        self.confirm_action = Some("pull".to_string());
-        self.mode = Mode::Confirm;
-        self.status = format!("Pull into {}?", self.branch_state.current);
-    }
-
-    fn confirm_force_push(&mut self) {
-        if self.reject_detached() {
-            return;
-        }
-        self.confirm_action = Some("force_push".to_string());
-        self.mode = Mode::Confirm;
-        self.status = format!(
-            "Force-with-lease push {}? Verify remote state first",
-            self.branch_state.current
-        );
-    }
-
-    fn open_branch_input(&mut self) {
+    pub(crate) fn open_branch_input(&mut self) {
         self.branch_input.clear();
         self.mode = Mode::BranchInput;
     }
 
-    fn handle_branch_input(&mut self, pressed: &str, key: KeyEvent) {
+    pub(crate) fn handle_branch_input(&mut self, pressed: &str, key: KeyEvent) {
         if pressed == "Esc" || pressed == self.config.key("cancel") {
             self.mode = Mode::Normal;
             return;
@@ -1270,27 +1441,6 @@ impl App {
             }
     }
 
-    fn run_update(&mut self) {
-        let command = self
-            .config
-            .update_command
-            .replace("{base}", &self.config.base_branch);
-        self.run_command("git_update", &command);
-    }
-
-    fn run_command(&mut self, title: &str, template: &str) {
-        let mut command = template.to_string();
-        for token in ["{update_script}", "{branchup_script}"] {
-            if let Some(path) = crate::scripts::command_path(token) {
-                command = command.replace(token, &crate::transport::shell_quote(&path.display().to_string()));
-            }
-        }
-        self.queue(
-            PendingCommand::Shell { title: title.to_string(), command },
-            &format!("running {}", title),
-        );
-    }
-
     pub fn poll_tree(&mut self) {
         if self.mode != Mode::Normal || self.pager {
             return;
@@ -1324,7 +1474,7 @@ impl App {
         self.blame = self.lookup_blame(&path, number);
     }
 
-    fn cursor_line(&self) -> Option<(String, usize)> {
+    pub(crate) fn cursor_line(&self) -> Option<(String, usize)> {
         let entry = self.current_file()?;
         let doc = self.current_doc()?;
         let line = doc.lines.get(self.cursor)?;
@@ -1332,7 +1482,7 @@ impl App {
         Some((entry.path.clone(), number))
     }
 
-    fn lookup_blame(&mut self, path: &str, number: usize) -> Option<git::Blame> {
+    pub(crate) fn lookup_blame(&mut self, path: &str, number: usize) -> Option<git::Blame> {
         let key = (path.to_string(), number);
         if let Some(cached) = self.blame_cache.get(&key) {
             return cached.clone();
@@ -1342,7 +1492,7 @@ impl App {
         computed
     }
 
-    fn set_scope(&mut self, scope: Scope) {
+    pub(crate) fn set_scope(&mut self, scope: Scope) {
         if self.pager {
             self.status = "pager mode: one scope only".to_string();
             return;
@@ -1360,7 +1510,7 @@ impl App {
             Err(error) => self.status = error.to_string(),
         }
     }
-    fn open_commit_info(&mut self) {
+    pub(crate) fn open_commit_info(&mut self) {
         let Some((path, number)) = self.cursor_line() else {
             self.status = "no line under the cursor".to_string();
             return;
@@ -1392,7 +1542,7 @@ impl App {
         self.report(Ok::<(), anyhow::Error>(()), "refreshed after editor");
     }
 
-    fn move_cursor(&mut self, delta: i32) {
+    pub(crate) fn move_cursor(&mut self, delta: i32) {
         let length = self.current_doc().map(|doc| doc.lines.len()).unwrap_or(1);
         if delta > 0 {
             self.cursor = (self.cursor + 1).min(length.saturating_sub(1));
@@ -1401,7 +1551,7 @@ impl App {
         }
     }
 
-    fn move_file(&mut self, delta: i32) {
+    pub(crate) fn move_file(&mut self, delta: i32) {
         let length = self.snapshot.files.len();
         if length == 0 {
             return;
@@ -1415,7 +1565,7 @@ impl App {
         self.h_scroll = 0;
     }
 
-    fn jump_hunk(&mut self, delta: i32) {
+    pub(crate) fn jump_hunk(&mut self, delta: i32) {
         let positions: Vec<usize> = self
             .current_doc()
             .map(|doc| {
@@ -1437,290 +1587,6 @@ impl App {
         } else if let Some(position) = positions.iter().rev().find(|&&item| item < self.cursor) {
             self.cursor = *position;
         }
-    }
-
-    fn open_comment(&mut self) {
-        let Some(entry) = self.current_file().cloned() else {
-            return;
-        };
-        let key = doc_key(&entry);
-        let Some(doc) = self.docs.get(&key) else {
-            return;
-        };
-        let selection = self.visual_anchor.map(|anchor| (anchor, self.cursor));
-        let low = selection.map(|(a, b)| a.min(b)).unwrap_or(self.cursor);
-        let high = selection.map(|(a, b)| a.max(b)).unwrap_or(self.cursor);
-        let is_content = |index: usize| {
-            doc.lines
-                .get(index)
-                .is_some_and(|line| line.kind != LineKind::Header && line.kind != LineKind::Hunk)
-        };
-        let target = (low..=high)
-            .find(|index| is_content(*index))
-            .or_else(|| (0..doc.lines.len()).find(|index| is_content(*index)));
-        let Some(target) = target else {
-            self.status = "this file has no content lines to comment on".to_string();
-            self.visual_anchor = None;
-            self.mode = Mode::Normal;
-            return;
-        };
-        let line = &doc.lines[target];
-        let side = if line.kind == LineKind::Remove {
-            Side::Left
-        } else {
-            Side::Right
-        };
-        let line_no = line.new_no.or(line.old_no).unwrap_or(0);
-        let (range_end, mut code) = selection
-            .map(|(anchor, cursor)| self.range_details(doc, anchor, cursor))
-            .unwrap_or((None, vec![line.text.clone()]));
-        if code.is_empty() {
-            code.push(line.text.clone());
-        }
-        self.pending_comment = Some(Draft {
-            path: entry.path.clone(),
-            section: entry.section,
-            side,
-            line_no,
-            end_line: range_end,
-            line_text: line.text.clone(),
-            code,
-            content_hash: self.hashes.get(&key).cloned().unwrap_or_default(),
-        });
-        self.editing_id = None;
-        self.visual_anchor = None;
-        self.input.clear();
-        self.mode = Mode::CommentInput;
-    }
-
-    fn delete_comment(&mut self) {
-        let Some(entry) = self.current_file().cloned() else {
-            return;
-        };
-        let key = doc_key(&entry);
-        let line_no = self
-            .docs
-            .get(&key)
-            .and_then(|doc| doc.lines.get(self.cursor))
-            .and_then(|line| line.new_no.or(line.old_no))
-            .unwrap_or(0);
-        self.comments.items.retain(|comment| {
-            !(comment.path == entry.path
-                && (comment.line_no == line_no
-                    || comment.end_line.is_some_and(|end| {
-                        (comment.line_no.min(end)..=comment.line_no.max(end)).contains(&line_no)
-                    })))
-        });
-        let _ = self.comments.save(&self.repo);
-        self.status = "comment removed".to_string();
-    }
-
-    fn open_send_picker(&mut self) {
-        if self.comments.unsent().is_empty() {
-            self.status = "no unsent comments".to_string();
-            return;
-        }
-        self.candidates = transport::candidates(
-                &self.repo,
-                &self.config.adapters,
-                &self.config.agents,
-                &self.config.new_tab_agent,
-            );
-        if self.candidates.is_empty() {
-            self.status = "no agent detected; copy with y".to_string();
-            return;
-        }
-        self.selected_target = 0;
-        self.pending_send = true;
-        self.mode = Mode::TargetPicker;
-    }
-
-    fn deliver(&mut self, target: &Target) {
-        let payload = self.comments.payload();
-        match transport::send(
-            target,
-            &payload,
-            self.config.send_mode.clone(),
-            &self.repo,
-            &self.config,
-        ) {
-            Ok(message) => {
-                self.comments.mark_sent();
-                let _ = self.comments.save(&self.repo);
-                self.status = message;
-            }
-            Err(error) => self.status = format!("send failed: {}", error),
-        }
-    }
-
-    fn send_new_tab(&mut self) {
-        if self.comments.unsent().is_empty() {
-            self.status = "no unsent comments".to_string();
-            return;
-        }
-        let payload = self.comments.payload();
-        match transport::send(
-            &Target::NewTab,
-            &payload,
-            SendMode::Submit,
-            &self.repo,
-            &self.config,
-        ) {
-            Ok(message) => {
-                self.comments.mark_sent();
-                let _ = self.comments.save(&self.repo);
-                self.status = message;
-            }
-            Err(error) => self.status = format!("new tab failed: {}", error),
-        }
-    }
-
-    fn copy_payload(&mut self) {
-        let payload = if self.comments.unsent().is_empty() {
-            self.comments.payload_all()
-        } else {
-            self.comments.payload()
-        };
-        match transport::send(
-            &Target::Clipboard,
-            &payload,
-            SendMode::Queue,
-            &self.repo,
-            &self.config,
-        ) {
-            Ok(message) => self.status = message,
-            Err(error) => self.status = error.to_string(),
-        }
-    }
-
-    fn reject_bulk_index_op(&mut self, action: &str) -> bool {
-        let conflicts = git::conflict_count(&self.repo);
-        if conflicts == 0 {
-            return false;
-        }
-        self.status = format!(
-            "{} would touch {} unmerged path(s): resolve them first (ga marks one resolved, gx aborts)",
-            action, conflicts
-        );
-        true
-    }
-
-    fn stage_all(&mut self) {
-        if self.reject_bulk_index_op("staging all") {
-            return;
-        }
-        self.confirm_action = Some("stage_all".to_string());
-        self.mode = Mode::Confirm;
-        self.status = format!(
-            "Stage all {} files? Enter confirms, Esc cancels",
-            self.snapshot.files.len()
-        );
-    }
-
-    fn unstage_all(&mut self) {
-        if self.reject_bulk_index_op("unstaging all") {
-            return;
-        }
-        self.confirm_action = Some("unstage_all".to_string());
-        self.mode = Mode::Confirm;
-        self.status = format!(
-            "Unstage all {} files? Enter confirms, Esc cancels",
-            self.snapshot.files.len()
-        );
-    }
-
-    fn stage(&mut self, hunk: bool) {
-        if !self.guard() {
-            self.status = "tree changed since render; press gr to refresh".to_string();
-            return;
-        }
-        let Some(entry) = self.current_file().cloned() else {
-            return;
-        };
-        let key = doc_key(&entry);
-        if hunk {
-            if entry.section == Section::Untracked {
-                self.status = "use ga to stage new files".to_string();
-                return;
-            }
-            if entry.section == Section::Unmerged {
-                self.status = "hunk staging does not work on conflicts; press ga to mark resolved"
-                    .to_string();
-                return;
-            }
-            let patch = self.docs.get(&key).and_then(|doc| {
-                let index = doc.lines.get(self.cursor).map(|line| line.hunk).unwrap_or(0);
-                crate::diff::patch_for_hunk(doc, index)
-            });
-            let Some(patch) = patch else {
-                self.status = "no hunk under cursor".to_string();
-                return;
-            };
-            self.report(git::stage_hunk(&self.repo, &patch), "hunk staged");
-            return;
-        }
-        if entry.section == Section::Staged {
-            self.status = "already staged".to_string();
-            return;
-        }
-        let success = if entry.section == Section::Unmerged {
-            "conflict marked resolved"
-        } else {
-            "file staged"
-        };
-        self.report(git::stage_file(&self.repo, &entry.path), success);
-    }
-
-    fn unstage(&mut self) {
-        if !self.guard() {
-            self.status = "tree changed since render; press gr to refresh".to_string();
-            return;
-        }
-        let Some(entry) = self.current_file().cloned() else {
-            return;
-        };
-        if entry.section != Section::Staged {
-            self.status = "file is not staged".to_string();
-            return;
-        }
-        self.report(git::unstage_file(&self.repo, &entry.path), "file unstaged");
-    }
-
-    fn discard(&mut self) {
-        if !self.guard() {
-            self.status = "tree changed since render; press gr to refresh".to_string();
-            return;
-        }
-        let Some(entry) = self.current_file().cloned() else {
-            return;
-        };
-        let untracked = entry.section == Section::Untracked;
-        if entry.section == Section::Staged {
-            self.status = "file is staged; press gu to unstage it first".to_string();
-            return;
-        }
-        if entry.section == Section::Unmerged {
-            self.status = "resolve the conflict first (ga marks it resolved, gx aborts)".to_string();
-            return;
-        }
-        self.confirm_action = Some(format!("discard:{}:{}", untracked as u8, entry.path));
-        self.mode = Mode::Confirm;
-        self.status = format!(
-            "Discard all changes to {}? Enter confirms, Esc cancels",
-            entry.path
-        );
-    }
-
-    fn do_commit(&mut self, message: String) {
-        if message.trim().is_empty() {
-            self.status = "commit message is empty".to_string();
-            self.mode = Mode::Normal;
-            return;
-        }
-        self.report(git::commit(&self.repo, message.trim()), "committed");
-        self.mode = Mode::Normal;
-        self.input.clear();
-        self.confirm_action = None;
     }
 
     pub fn handle_paste(&mut self, text: String) {
@@ -1756,14 +1622,14 @@ impl App {
         }
     }
 
-    fn open_file_picker(&mut self) {
+    pub(crate) fn open_file_picker(&mut self) {
         self.file_query.clear();
         self.file_pick = 0;
         self.mode = Mode::FilePicker;
         self.update_file_matches();
     }
 
-    fn update_file_matches(&mut self) {
+    pub(crate) fn update_file_matches(&mut self) {
         let query = self.file_query.to_lowercase();
         self.file_matches = self
             .snapshot
@@ -1784,7 +1650,7 @@ impl App {
         }
     }
 
-    fn handle_file_picker(&mut self, pressed: &str, key: KeyEvent) {
+    pub(crate) fn handle_file_picker(&mut self, pressed: &str, key: KeyEvent) {
         if pressed == "Esc" || pressed == self.config.key("cancel") {
             self.mode = Mode::Normal;
             self.file_query.clear();
@@ -1825,91 +1691,7 @@ impl App {
             }
     }
 
-    fn is_newline_key(key: KeyEvent) -> bool {
-        match key.code {
-            KeyCode::Enter => key.modifiers.intersects(
-                KeyModifiers::SHIFT | KeyModifiers::ALT | KeyModifiers::CONTROL,
-            ),
-            KeyCode::Char('j') => key.modifiers.contains(KeyModifiers::CONTROL),
-            KeyCode::Char('\n') | KeyCode::Char('\r') => true,
-            _ => false,
-        }
-    }
-
-    fn handle_input(&mut self, pressed: &str, key: KeyEvent) {
-        if pressed == "Esc" || pressed == self.config.key("cancel") {
-            self.mode = Mode::Normal;
-            self.input.clear();
-            self.pending_comment = None;
-            self.editing_id = None;
-            return;
-        }
-        if Self::is_newline_key(key)
-            || pressed == "S-Enter"
-            || pressed == self.config.key("newline")
-        {
-            if self.mode == Mode::CommentInput || self.mode == Mode::CommitInput {
-                self.input.push('\n');
-            }
-            return;
-        }
-        if pressed == "C-u" {
-            self.input.clear();
-            return;
-        }
-        if pressed == "Backspace" {
-            self.input.pop();
-            return;
-        }
-        if let KeyCode::Char(character) = key.code
-            && !key.modifiers.contains(KeyModifiers::CONTROL) {
-                self.input.push(character);
-                return;
-            }
-        if pressed != "Enter" && pressed != self.config.key("confirm") {
-            return;
-        }
-        if self.mode == Mode::CommentInput {
-            if let Some(id) = self.editing_id.take() {
-                if !self.input.trim().is_empty() {
-                    self.comments.edit_text(id, self.input.trim().to_string());
-                    let _ = self.comments.save(&self.repo);
-                    self.status = "comment updated".to_string();
-                }
-                self.mode = Mode::Normal;
-                self.input.clear();
-                return;
-            }
-            if let Some(draft) = self.pending_comment.take()
-                && !self.input.trim().is_empty() {
-                    self.comments.add(draft, self.input.trim().to_string());
-                    let _ = self.comments.save(&self.repo);
-                    self.status = "comment added".to_string();
-                }
-            self.mode = Mode::Normal;
-            self.input.clear();
-            return;
-        }
-        let message = self.input.clone();
-        let conflicts = git::conflict_count(&self.repo);
-        if conflicts > 0 {
-            self.status = format!(
-                "{} unmerged path(s); press g then o/t to pick a side, k to continue, x to abort",
-                conflicts
-            );
-            self.mode = Mode::Normal;
-            return;
-        }
-        if !self.guard() {
-            self.confirm_action = Some(format!("commit:{}", message));
-            self.mode = Mode::Confirm;
-            self.status = "tree changed since render; Enter commits anyway".to_string();
-            return;
-        }
-        self.do_commit(message);
-    }
-
-    fn handle_target_picker(&mut self, pressed: &str) {
+    pub(crate) fn handle_target_picker(&mut self, pressed: &str) {
         if pressed == "Esc" || pressed == self.config.key("cancel") {
             self.mode = Mode::Normal;
             self.pending_send = false;
@@ -1942,7 +1724,7 @@ impl App {
         }
     }
 
-    fn handle_confirm(&mut self, pressed: &str) {
+    pub(crate) fn handle_confirm(&mut self, pressed: &str) {
         if pressed == "Esc" || pressed == self.config.key("cancel") {
             self.confirm_action = None;
             self.mode = Mode::Normal;
@@ -1985,270 +1767,6 @@ impl App {
                 }
             };
             self.queue(command, label);
-        }
-    }
-
-    fn start_visual(&mut self) {
-        let Some(doc) = self.current_doc() else {
-            self.status = "no diff to select".to_string();
-            return;
-        };
-        let content = |index: usize| {
-            doc.lines
-                .get(index)
-                .is_some_and(|line| !matches!(line.kind, LineKind::Header | LineKind::Hunk))
-        };
-        if !content(self.cursor)
-            && let Some(index) = (self.cursor..doc.lines.len()).find(|index| content(*index)) {
-                self.cursor = index;
-            }
-        self.visual_anchor = Some(self.cursor);
-        self.mode = Mode::Visual;
-        self.selection_status();
-    }
-
-    fn range_details(&self, doc: &DiffDoc, anchor: usize, cursor: usize) -> (Option<usize>, Vec<String>) {
-        let low = anchor.min(cursor);
-        let high = anchor.max(cursor);
-        let mut numbers = Vec::new();
-        let mut code = Vec::new();
-        for line in &doc.lines[low..=high.min(doc.lines.len().saturating_sub(1))] {
-            if matches!(line.kind, LineKind::Header | LineKind::Hunk) {
-                continue;
-            }
-            if let Some(number) = line.new_no.or(line.old_no) {
-                numbers.push(number);
-            }
-            code.push(line.text.clone());
-        }
-        let end = numbers.last().copied();
-        (end, code)
-    }
-
-    fn selection_status(&mut self) {
-        let Some(doc) = self.current_doc() else {
-            return;
-        };
-        let Some(anchor) = self.visual_anchor else {
-            return;
-        };
-        let low = anchor.min(self.cursor);
-        let high = anchor.max(self.cursor).min(doc.lines.len().saturating_sub(1));
-        let mut numbers = Vec::new();
-        for line in &doc.lines[low..=high] {
-            if matches!(line.kind, LineKind::Header | LineKind::Hunk) {
-                continue;
-            }
-            if let Some(number) = line.new_no.or(line.old_no) {
-                numbers.push(number);
-            }
-        }
-        let label = match (numbers.first(), numbers.last()) {
-            (Some(first), Some(last)) if first != last => format!("lines {}-{}", first, last),
-            (Some(first), _) => format!("line {}", first),
-            _ => "no changed lines".to_string(),
-        };
-        self.status = format!(
-            "{} selected  ·  j/k extend  ·  A stage  ·  c comment  ·  Esc cancel",
-            label
-        );
-    }
-
-    fn handle_visual(&mut self, pressed: &str) {
-        if pressed == "Esc" || pressed == self.config.key("cancel") || pressed == self.config.key("visual_select") {
-            self.visual_anchor = None;
-            self.mode = Mode::Normal;
-            return;
-        }
-        if pressed == "Up" || pressed == self.config.key("up") {
-            self.move_cursor(-1);
-            self.selection_status();
-            return;
-        }
-        if pressed == "Down" || pressed == self.config.key("down") {
-            self.move_cursor(1);
-            self.selection_status();
-            return;
-        }
-        if pressed == self.config.key("stage_selection") {
-            if let Some(anchor) = self.visual_anchor {
-                let end = self.cursor;
-                self.visual_anchor = None;
-                self.mode = Mode::Normal;
-                self.queue(PendingCommand::ApplySelection { start: anchor, end }, "staging selected lines");
-            }
-            return;
-        }
-        if pressed == self.config.key("comment") {
-            self.open_comment();
-        }
-    }
-
-    fn apply_selection(&mut self, start: usize, end: usize) {
-        if !self.guard() {
-            self.status = "tree changed since render; press gr to refresh".to_string();
-            return;
-        }
-        let Some(entry) = self.current_file().cloned() else {
-            return;
-        };
-        if entry.section != Section::Unstaged {
-            self.status = "line staging works on unstaged changes".to_string();
-            return;
-        }
-        let key = doc_key(&entry);
-        let patch = self
-            .docs
-            .get(&key)
-            .and_then(|doc| crate::diff::patch_for_selection(doc, start, end));
-        let Some(patch) = patch else {
-            self.status = "selection has no changed lines".to_string();
-            return;
-        };
-        self.report(git::stage_patch(&self.repo, &patch, true), "selected lines staged");
-    }
-
-    fn resolved(&mut self, result: Result<()>, success: &str) {
-        let status = match &result {
-            Ok(_) => success.to_string(),
-            Err(error) => error.to_string(),
-        };
-        let _ = self.refresh();
-        self.status = status;
-    }
-
-    fn take_side(&mut self, ours: bool) {
-        if !self.guard() {
-            self.status = "tree changed since render; press gr to refresh".to_string();
-            return;
-        }
-        let Some(entry) = self.current_file().cloned() else {
-            return;
-        };
-        if entry.section != Section::Unmerged {
-            self.status = "this file has no conflicts".to_string();
-            return;
-        }
-        let label = if ours { "kept ours" } else { "kept theirs" };
-        self.resolved(
-            git::checkout_side(&self.repo, &entry.path, ours),
-            &format!("{} {}", entry.path, label),
-        );
-    }
-
-    fn confirm_abort(&mut self) {
-        if git::current_op(&self.repo).is_none() {
-            self.status = "no merge, rebase, cherry-pick, or revert in progress".to_string();
-            return;
-        }
-        self.confirm_action = Some("abort_op".to_string());
-        self.mode = Mode::Confirm;
-        self.status = "Abort? Conflict resolutions in the working tree are lost".to_string();
-    }
-
-    fn run_op(&mut self, cont: bool) {
-        let Some(op) = git::current_op(&self.repo) else {
-            self.status = "no merge, rebase, cherry-pick, or revert in progress".to_string();
-            return;
-        };
-        let label = op.label(&self.repo);
-        let result = if cont {
-            git::continue_op(&self.repo)
-        } else {
-            git::abort_op(&self.repo)
-        };
-        let done = if cont {
-            format!("{} continued", label)
-        } else {
-            format!("{} aborted", label)
-        };
-        self.resolved(result, &done);
-    }
-
-    fn jump_conflict(&mut self, delta: i32) {
-        let positions: Vec<usize> = self
-            .current_doc()
-            .map(|doc| {
-                doc.lines
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, line)| line.kind == LineKind::Conflict)
-                    .map(|(index, _)| index)
-                    .collect()
-            })
-            .unwrap_or_default();
-        if positions.is_empty() {
-            self.status = "no conflict markers in this file".to_string();
-            return;
-        }
-        let target = if delta > 0 {
-            positions.iter().find(|&&item| item > self.cursor)
-        } else {
-            positions.iter().rev().find(|&&item| item < self.cursor)
-        };
-        if let Some(&position) = target {
-            self.cursor = position;
-        }
-    }
-
-    fn open_stash_title(&mut self) {
-        self.input.clear();
-        self.mode = Mode::StashTitle;
-        self.status = "stash title: type a message, Enter to stash (Esc cancels)".to_string();
-    }
-
-    fn handle_stash_title(&mut self, pressed: &str) {
-        if pressed == "Esc" || pressed == self.config.key("cancel") {
-            self.mode = Mode::Normal;
-            self.input.clear();
-            return;
-        }
-        if pressed == "Enter" || pressed == self.config.key("confirm") {
-            let title = self.input.trim().to_string();
-            self.input.clear();
-            self.queue(PendingCommand::StashPush { title }, "stashing changes");
-            return;
-        }
-        if pressed == "Backspace" {
-            self.input.pop();
-            return;
-        }
-        let mut characters = pressed.chars();
-        if let (Some(character), None) = (characters.next(), characters.next()) {
-            self.input.push(character);
-        }
-    }
-
-    fn open_stash_picker(&mut self) {
-        self.stashes = git::stash_list(&self.repo);
-        if self.stashes.is_empty() {
-            self.status = "no stashes".to_string();
-            return;
-        }
-        self.stash_pick = 0;
-        self.mode = Mode::StashPicker;
-        self.status = "choose a stash to pop: j/k, Enter, Esc".to_string();
-    }
-
-    fn handle_stash_picker(&mut self, pressed: &str) {
-        if pressed == "Esc" || pressed == self.config.key("cancel") {
-            self.mode = Mode::Normal;
-            return;
-        }
-        if pressed == "Up" || pressed == self.config.key("up") {
-            self.stash_pick = self.stash_pick.saturating_sub(1);
-            return;
-        }
-        if pressed == "Down" || pressed == self.config.key("down") {
-            self.stash_pick = (self.stash_pick + 1).min(self.stashes.len().saturating_sub(1));
-            return;
-        }
-        if pressed == "Enter" || pressed == self.config.key("confirm") {
-            if let Some((reference, _)) = self.stashes.get(self.stash_pick).cloned() {
-                self.queue(PendingCommand::StashPop { reference }, "popping stash");
-            } else {
-                self.mode = Mode::Normal;
-            }
         }
     }
 

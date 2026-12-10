@@ -31,6 +31,14 @@ pub struct Comment {
     pub sent: bool,
     pub orphan: bool,
     #[serde(default)]
+    pub addressed: bool,
+    #[serde(default)]
+    pub resolved: bool,
+    #[serde(default)]
+    pub sent_sha: Option<String>,
+    #[serde(default)]
+    pub resolution: Option<String>,
+    #[serde(default)]
     pub end_line: Option<usize>,
     #[serde(default)]
     pub code: Vec<String>,
@@ -45,6 +53,7 @@ impl Comment {
     }
 }
 
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Draft {
     pub path: String,
     pub section: Section,
@@ -76,20 +85,52 @@ impl CommentStore {
             text,
             sent: false,
             orphan: false,
+            addressed: false,
+            resolved: false,
+            sent_sha: None,
+            resolution: None,
             end_line: draft.end_line,
             code: draft.code,
         });
     }
 
     pub fn unsent(&self) -> Vec<&Comment> {
-        self.items.iter().filter(|comment| !comment.sent).collect()
+        self.items
+            .iter()
+            .filter(|comment| !comment.sent && !comment.resolved)
+            .collect()
     }
 
-    pub fn mark_sent(&mut self) {
+    pub fn mark_sent(&mut self, sha: &str) {
+        let sha = (!sha.is_empty()).then(|| sha.to_string());
         for comment in &mut self.items {
+            if comment.resolved || comment.sent {
+                continue;
+            }
             comment.sent = true;
+            comment.sent_sha = sha.clone();
         }
     }
+
+    pub fn resolve(&mut self, id: u64, note: Option<String>) -> bool {
+        match self.items.iter_mut().find(|comment| comment.id == id) {
+            Some(comment) => {
+                comment.resolved = true;
+                comment.sent = true;
+                comment.resolution = note;
+                true
+            }
+            None => false,
+        }
+    }
+
+    pub fn unresolved(&self) -> Vec<&Comment> {
+        self.items
+            .iter()
+            .filter(|comment| !comment.resolved && !comment.addressed)
+            .collect()
+    }
+
 
     pub fn for_line(&self, path: &str, line_no: usize) -> Vec<&Comment> {
         self.items
@@ -114,6 +155,24 @@ impl CommentStore {
         self.payload_from(&all)
     }
 
+    pub fn payload_json(comments: &[&Comment]) -> Option<String> {
+        let items: Vec<serde_json::Value> = comments
+            .iter()
+            .map(|comment| {
+                serde_json::json!({
+                    "id": comment.id,
+                    "path": comment.path,
+                    "side": comment.side.tag(),
+                    "line": comment.label(),
+                    "text": comment.text,
+                    "code": comment.code,
+                    "addressed": comment.addressed,
+                })
+            })
+            .collect();
+        serde_json::to_string_pretty(&items).ok()
+    }
+
     fn payload_from(&self, comments: &[&Comment]) -> String {
         let mut blocks = vec!["Code review comments from my editor:".to_string()];
         for (index, comment) in comments.iter().enumerate() {
@@ -131,7 +190,9 @@ impl CommentStore {
             for line in text {
                 block.push_str(&format!("\n   │ {}", line));
             }
-            if comment.orphan {
+            if comment.addressed {
+                block.push_str("\n   │ (the reviewed line is gone; likely addressed)");
+            } else if comment.orphan {
                 block.push_str("\n   │ (line moved or removed)");
             }
             blocks.push(block);
@@ -153,6 +214,7 @@ impl CommentStore {
             };
             if new_hash == &comment.content_hash {
                 comment.orphan = false;
+                comment.addressed = false;
                 continue;
             }
             let found = docs.get(&key).and_then(|doc| {
@@ -171,8 +233,12 @@ impl CommentStore {
                         .end_line
                         .map(|end| ((end as isize) + delta).max(1) as usize);
                     comment.orphan = false;
+                    comment.addressed = false;
                 }
-                None => comment.orphan = true,
+                None => {
+                    comment.orphan = true;
+                    comment.addressed = true;
+                }
             }
             comment.content_hash = new_hash.clone();
         }
@@ -255,9 +321,47 @@ mod tests {
     fn payload_all_includes_sent_comments() {
         let mut store = CommentStore::default();
         store.add(draft(), "note".to_string());
-        store.mark_sent();
+        store.mark_sent("abc");
         assert!(!store.payload().contains("note"));
         assert!(store.payload_all().contains("note"));
+    }
+
+    #[test]
+    fn resolved_comments_leave_the_open_set() {
+        let mut store = CommentStore::default();
+        store.add(draft(), "note".to_string());
+        assert_eq!(store.unresolved().len(), 1);
+        assert!(store.resolve(1, Some("done".to_string())));
+        assert!(store.unresolved().is_empty());
+        assert!(store.unsent().is_empty());
+        assert!(!store.resolve(9, None));
+    }
+
+    #[test]
+    fn addressed_is_set_when_the_reviewed_line_disappears() {
+        let mut store = CommentStore::default();
+        store.add(draft(), "note".to_string());
+        let doc = crate::diff::parse(
+            "diff --git a/a.rs b/a.rs\n--- a/a.rs\n+++ b/a.rs\n@@ -1,2 +1,2 @@\n untouched\n+rewritten\n",
+            "a.rs",
+        );
+        let mut docs = HashMap::new();
+        docs.insert(format!("a.rs:{}", Section::Unstaged.tag()), doc);
+        let mut hashes = HashMap::new();
+        hashes.insert(format!("a.rs:{}", Section::Unstaged.tag()), "different".to_string());
+        store.reanchor(&docs, &hashes);
+        assert!(store.items[0].addressed);
+        assert_eq!(store.unresolved().len(), 0);
+    }
+
+    #[test]
+    fn payload_json_carries_ids_and_text() {
+        let mut store = CommentStore::default();
+        store.add(draft(), "rename this".to_string());
+        let json = CommentStore::payload_json(&store.unsent()).unwrap();
+        assert!(json.contains("\"id\": 1"));
+        assert!(json.contains("rename this"));
+        assert!(json.contains("\"side\": \"right\""));
     }
 
     #[test]
