@@ -11,7 +11,6 @@ Works in any terminal. Agent delivery works through Rex, tmux, a filesystem inbo
 ## Install
 
 ```sh
-```sh
 curl --proto '=https' --tlsv1.2 -LsSf https://github.com/galihhhp/diffnote/releases/latest/download/diffnote-installer.sh | sh
 ```
 
@@ -31,6 +30,17 @@ Requires Rust 1.98+ and `git`. Everything else is optional:
 | New agent tab / editor open | `rex` or `tmux` |
 | Clipboard target | `pbcopy` (macOS), `wl-copy`, `xclip`, or `xsel` |
 | Editor open | `$EDITOR` / `$VISUAL` (default `nvim`) |
+
+## Uninstall
+
+```sh
+pkill -x diffnote             # if it's running
+rm -f ~/.local/bin/diffnote   # curl installer
+cargo uninstall diffnote      # if installed with cargo install --git
+rm -rf ~/.config/diffnote     # theme, key remaps, agent commands
+```
+
+Review state lives inside your repos, not here: remove `.diffnote/` in any repo whose comments you no longer need.
 
 ## Quick start
 
