@@ -85,6 +85,7 @@ fn run(
         terminal.draw(|frame| ui::draw(frame, &app))?;
         if app.mode == app::Mode::Loading {
             app.execute_pending();
+            std::thread::sleep(Duration::from_millis(16));
             continue;
         }
         if event::poll(Duration::from_millis(250))? {

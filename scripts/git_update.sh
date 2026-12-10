@@ -66,7 +66,10 @@ fi
 
 if [ "$did_stash" = true ] && [ "$pop" = true ]; then
   echo "Restoring stashed changes..."
-  git stash pop || echo "Warning: Conflicts while restoring stash"
+  if ! git stash pop; then
+    echo "Error: Conflicts while restoring stash. Resolve them, then run 'git stash drop'"
+    exit 1
+  fi
 fi
 
 echo "Done: Rebased onto '$base'"

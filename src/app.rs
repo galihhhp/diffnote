@@ -129,6 +129,7 @@ pub struct App {
     pub comment_pick: usize,
     pub pending_command: Option<PendingCommand>,
     pub loading_label: String,
+    pub pending_job: Option<(String, std::sync::mpsc::Receiver<Result<String>>)>,
     pub outside_repo: bool,
     pub visual_anchor: Option<usize>,
     pub tokens: HashMap<String, Vec<Vec<Token>>>,
@@ -197,6 +198,7 @@ impl App {
         let show_comments = config.show_comments;
         let mut app = App {
             repo: root,
+            pending_job: None,
             config,
             snapshot: Snapshot {
                 files: Vec::new(),
@@ -492,7 +494,48 @@ impl App {
         self.mode = Mode::Loading;
     }
 
+    fn start_job(&mut self, label: String, job: Box<dyn FnOnce(&Path) -> Result<String> + Send>) {
+        let repo = self.repo.clone();
+        let (sender, receiver) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = sender.send(job(&repo));
+        });
+        self.pending_job = Some((label, receiver));
+    }
+
+    fn poll_pending_job(&mut self) {
+        let Some((label, receiver)) = self.pending_job.take() else {
+            return;
+        };
+        let result = match receiver.try_recv() {
+            Ok(result) => result,
+            Err(std::sync::mpsc::TryRecvError::Empty) => {
+                self.pending_job = Some((label, receiver));
+                return;
+            }
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                Err(anyhow::anyhow!("command thread exited"))
+            }
+        };
+        match result {
+            Ok(output) => {
+                self.command_output = output;
+                self.status = format!("{} finished", label);
+            }
+            Err(error) => {
+                self.command_output = error.to_string();
+                self.status = format!("{} failed", label);
+            }
+        }
+        let _ = self.refresh();
+        self.mode = Mode::CommandOutput;
+    }
+
     pub fn execute_pending(&mut self) {
+        if self.pending_job.is_some() {
+            self.poll_pending_job();
+            return;
+        }
         let Some(command) = self.pending_command.take() else {
             self.mode = Mode::Normal;
             return;
@@ -500,18 +543,10 @@ impl App {
         match command {
             PendingCommand::Shell { title, command } => {
                 self.command_title = format!("{}: {}", title, command);
-                match git::run_shell(&self.repo, &command) {
-                    Ok(output) => {
-                        self.command_output = output;
-                        self.status = format!("{} finished", title);
-                    }
-                    Err(error) => {
-                        self.command_output = error.to_string();
-                        self.status = format!("{} failed", title);
-                    }
-                }
-                let _ = self.refresh();
-                self.mode = Mode::CommandOutput;
+                self.start_job(
+                    title,
+                    Box::new(move |repo: &Path| git::run_shell(repo, &command)),
+                );
             }
             PendingCommand::Push { force } => {
                 self.command_title = if force {
@@ -519,41 +554,18 @@ impl App {
                 } else {
                     "git push -u origin HEAD".to_string()
                 };
-                match git::push_branch(&self.repo, force) {
-                    Ok(output) => {
-                        self.command_output = output;
-                        self.status = if force {
-                            "force push finished".to_string()
-                        } else {
-                            "push finished".to_string()
-                        };
-                    }
-                    Err(error) => {
-                        self.command_output = error.to_string();
-                        self.status = if force {
-                            "force push failed".to_string()
-                        } else {
-                            "push failed".to_string()
-                        };
-                    }
-                }
-                let _ = self.refresh();
-                self.mode = Mode::CommandOutput;
+                let label = if force { "force push" } else { "push" }.to_string();
+                self.start_job(
+                    label,
+                    Box::new(move |repo: &Path| git::push_branch(repo, force)),
+                );
             }
             PendingCommand::Pull => {
                 self.command_title = "git pull".to_string();
-                match git::pull_branch(&self.repo) {
-                    Ok(output) => {
-                        self.command_output = output;
-                        self.status = "pull finished".to_string();
-                    }
-                    Err(error) => {
-                        self.command_output = error.to_string();
-                        self.status = "pull failed".to_string();
-                    }
-                }
-                let _ = self.refresh();
-                self.mode = Mode::CommandOutput;
+                self.start_job(
+                    "pull".to_string(),
+                    Box::new(|repo: &Path| git::pull_branch(repo)),
+                );
             }
             PendingCommand::Rename { name } => {
                 self.command_title = format!("git branch -m {}", name);
