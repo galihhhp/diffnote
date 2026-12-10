@@ -67,6 +67,8 @@ Run `?` inside diffnote for the full list. Defaults:
 
 `C-p` filters every bound key by name, in case you forget one. The mouse works too: the wheel scrolls the diff, the horizontal wheel pans, and a click in the file list selects that file.
 
+Every git command confirms before running and shows its output in an overlay. `gp` and `gP` refuse on a detached HEAD, and `gP` warns in red because it rewrites remote history.
+
 Multiline input: `C-j` or `Shift+Enter` for a newline, `Enter` to commit, `C-u` to clear. Pasting multiline text works too.
 
 ## Review scopes
@@ -150,25 +152,7 @@ The HTML is one self-contained file: colored diff per file with its comments und
 
 ## Config
 
-`~/.config/diffnote/config.toml` (or `$XDG_CONFIG_HOME/diffnote/config.toml`, or `$DIFFNOTE_CONFIG`). Copy `config.example.toml` to start.
-
-```toml
-send_mode = "submit"
-split = true
-show_comments = true
-adapters = ["rex", "tmux", "inbox", "clipboard"]
-agents = ["pi", "claude"]
-
-new_tab_agent = "pi"
-clipboard_command = "pbcopy"
-editor_command = "nvim"
-base_branch = "main"
-theme = "dark"
-
-[templates]
-pi = 'pi -- @{file} "Please address these review comments"'
-claude = 'claude "Please address the review comments in {file}"'
-```
+`~/.config/diffnote/config.toml` (or `$XDG_CONFIG_HOME/diffnote/config.toml`, or `$DIFFNOTE_CONFIG`). Copy `config.example.toml` — it lists every default key binding, every template, and every setting below.
 
 `{file}` expands to a shell-quoted absolute path of the saved review payload. `new_tab_agent` selects a template from `[templates]`; the default is `pi`. Set `new_tab_command` directly to override the selected template. Add your own harness by adding it to `agents` and giving it a template.
 
@@ -187,9 +171,6 @@ claude = 'claude "Please address the review comments in {file}"'
 | `split`, `show_comments` | Default pane visibility; toggled with `v` and `b` |
 | `theme` | `dark` or `light`; the light palette swaps the tints used for changed words and added/removed lines |
 | `base_branch` | Branch to compare against; header shows ahead/behind and "up to date"; `p` changes it for the session from a list of local branches |
-| `rename_branch`, `push` | Key bindings for `gn` (rename current branch) and `gp` (`git push -u origin HEAD`), both confirmed before running |
-
-All git command keys start with `g` (like `gc` for commit). Press `g` to open the menu, then the second key. `gB` opens a list of local branches to pick the base for this session; the header updates immediately. `gn` prompts for a new name and renames the current local branch. `gl` runs `git pull`, `gp` runs `git push -u origin HEAD`, and `gP` runs `git push -u origin HEAD --force-with-lease`. All of them ask for confirmation first. `gP` uses a red warning because it can rewrite remote history. Every git command shows a loading overlay while it runs, then the command output. `gp` and `gP` refuse to run on a detached HEAD.
 
 
 Unknown settings, unknown action names under `[keys]`, and values that are not `true` or `false` produce a warning in the status line with the line number, and the default stays. Duplicate key bindings warn too.
