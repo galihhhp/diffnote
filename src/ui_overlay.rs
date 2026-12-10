@@ -1,11 +1,11 @@
-use crate::app::{App, Mode};
+use crate::app::{App, Mode, HISTORY_SCROLL_DOWN, HISTORY_SCROLL_UP};
 use crate::diff::LineKind;
 use crate::ui::{action_key, field_lines, git_group, section_color, GIT_GROUPS};
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::Paragraph;
+use ratatui::widgets::{Block, Borders, Paragraph};
 
 pub struct Ctx<'a> {
     pub app: &'a App,
@@ -78,7 +78,7 @@ pub fn frame(app: &App) -> Option<(&'static str, u16, u16, Vec<(&'static str, &'
         Mode::History => (
             " Commit history ",
             84,
-            26,
+            40,
             vec![("↑/↓", "select"), ("Enter", "close"), ("Esc", "close")],
         ),
         Mode::DiffSearch => (
@@ -588,11 +588,41 @@ fn render_history(frame: &mut Frame, ctx: &Ctx) {
         .direction(Direction::Vertical)
         .constraints([Constraint::Min(4), Constraint::Length(1)])
         .split(ctx.inner);
-    let columns = Layout::default()
-        .direction(Direction::Horizontal)
-        .constraints([Constraint::Percentage(42), Constraint::Percentage(58)])
+    let halves = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([Constraint::Percentage(30), Constraint::Percentage(70)])
         .split(rows[0]);
-    let visible = columns[0].height as usize;
+    let top = Layout::default()
+        .direction(Direction::Horizontal)
+        .constraints([Constraint::Percentage(50), Constraint::Percentage(50)])
+        .split(halves[0]);
+    let panes = [top[0], top[1], halves[1]];
+    let commit_keys = format!("{}/{}", app.config.key("down"), app.config.key("up"));
+    let file_keys = format!(
+        "{}/{}",
+        app.config.key("scroll_left"),
+        app.config.key("scroll_right")
+    );
+    let scroll_keys = format!("{}/{}", HISTORY_SCROLL_DOWN, HISTORY_SCROLL_UP);
+    let mut bodies: Vec<Rect> = Vec::new();
+    for (pane, label, keys) in [
+        (panes[0], "commits", commit_keys.as_str()),
+        (panes[1], "files", file_keys.as_str()),
+        (panes[2], "diff", scroll_keys.as_str()),
+    ] {
+        let block = Block::default()
+            .borders(Borders::ALL)
+            .border_style(Style::default().fg(t.dim))
+            .title(Line::from(vec![
+                Span::styled(format!(" {}  ", label), Style::default().fg(t.muted)),
+                Span::styled(keys.to_string(), Style::default().fg(accent)),
+                Span::raw(" "),
+            ]));
+        bodies.push(block.inner(pane));
+        frame.render_widget(block, pane);
+    }
+    let visible = bodies[0].height as usize;
+
     let mut list_lines: Vec<Line<'static>> = Vec::new();
     let mut line_of_pick = 0usize;
     let mut last_date = String::new();
@@ -652,7 +682,56 @@ fn render_history(frame: &mut Frame, ctx: &Ctx) {
     };
     frame.render_widget(
         Paragraph::new(list_lines).scroll((offset as u16, 0)),
-        columns[0],
+        bodies[0],
+    );
+    let mut file_lines: Vec<Line<'static>> = Vec::new();
+    for (index, file) in app.history_files.iter().enumerate() {
+        let selected = index == app.history_file_pick;
+        let marker = if selected { "▸" } else { " " };
+        file_lines.push(Line::from(vec![
+            Span::styled(
+                marker,
+                if selected {
+                    Style::default().fg(accent)
+                } else {
+                    Style::default().fg(t.dim)
+                },
+            ),
+            Span::raw(" "),
+            Span::styled(
+                file.path.clone(),
+                if selected {
+                    Style::default()
+                        .fg(t.text)
+                        .add_modifier(Modifier::BOLD)
+                } else {
+                    Style::default().fg(t.muted)
+                },
+            ),
+            Span::styled(
+                format!(" +{}", file.added),
+                Style::default().fg(t.ok),
+            ),
+            Span::styled(
+                format!(" -{}", file.removed),
+                Style::default().fg(t.danger),
+            ),
+        ]));
+    }
+    if file_lines.is_empty() {
+        file_lines.push(Line::from(Span::styled(
+            "  no files",
+            Style::default().fg(t.dim),
+        )));
+    }
+    let file_offset = if app.history_file_pick >= bodies[1].height as usize {
+        app.history_file_pick - bodies[1].height as usize + 1
+    } else {
+        0
+    };
+    frame.render_widget(
+        Paragraph::new(file_lines).scroll((file_offset as u16, 0)),
+        bodies[1],
     );
     let mut diff_lines: Vec<Line<'static>> = Vec::new();
     if let Some(entry) = app.history.get(app.history_pick) {
@@ -691,7 +770,7 @@ fn render_history(frame: &mut Frame, ctx: &Ctx) {
     }
     frame.render_widget(
         Paragraph::new(diff_lines).scroll((app.history_scroll as u16, 0)),
-        columns[1],
+        bodies[2],
     );
     let hint = Line::from(vec![
         Span::styled(
@@ -699,10 +778,12 @@ fn render_history(frame: &mut Frame, ctx: &Ctx) {
             Style::default().fg(t.accent),
         ),
         Span::styled("   ", Style::default()),
-        Span::styled("↑/↓", Style::default().fg(accent)),
+        Span::styled(commit_keys, Style::default().fg(accent)),
         Span::styled(" select   ", Style::default().fg(t.muted)),
-        Span::styled("J/K", Style::default().fg(accent)),
+        Span::styled(scroll_keys, Style::default().fg(accent)),
         Span::styled(" scroll diff   ", Style::default().fg(t.muted)),
+        Span::styled(file_keys, Style::default().fg(accent)),
+        Span::styled(" file   ", Style::default().fg(t.muted)),
         Span::styled("Enter/Esc", Style::default().fg(accent)),
         Span::styled(" close", Style::default().fg(t.muted)),
     ]);

@@ -666,7 +666,45 @@ pub fn worktree_line(repo: &Path, path: &str, index_line: usize) -> usize {
     ((index_line as isize) + offset).max(1) as usize
 }
 
-pub fn commit_diff(repo: &Path, sha: &str) -> Result<String> {
+#[derive(Clone, Debug)]
+pub struct CommitFile {
+    pub path: String,
+    pub added: usize,
+    pub removed: usize,
+}
+
+pub fn commit_files(repo: &Path, sha: &str) -> Result<Vec<CommitFile>> {
+    let text = run(
+        repo,
+        &[
+            "show",
+            "--numstat",
+            "--no-renames",
+            "--format=",
+            "--no-ext-diff",
+            sha,
+        ],
+    )?;
+    Ok(text
+        .lines()
+        .filter_map(|line| {
+            let mut fields = line.splitn(3, '\t');
+            let added = fields.next()?;
+            let removed = fields.next()?;
+            let path = fields.next()?;
+            if path.is_empty() {
+                return None;
+            }
+            Some(CommitFile {
+                path: path.to_string(),
+                added: added.parse().unwrap_or(0),
+                removed: removed.parse().unwrap_or(0),
+            })
+        })
+        .collect())
+}
+
+pub fn commit_file_diff(repo: &Path, sha: &str, path: &str) -> Result<String> {
     run(
         repo,
         &[
@@ -675,6 +713,8 @@ pub fn commit_diff(repo: &Path, sha: &str) -> Result<String> {
             "--no-ext-diff",
             "--unified=3",
             sha,
+            "--",
+            path,
         ],
     )
 }
@@ -855,10 +895,9 @@ pub fn commit(repo: &Path, message: &str) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::{
-        augment_path, conflict_count, current_op,
-        blame_line, commit_summary, diff_text, discard_file, run, snapshot,
-        merge_base, push_branch, snapshot_branch, stage_patch, worktree_line, age_label,
-        Op, Section,
+        age_label, augment_path, blame_line, commit_file_diff, commit_files, commit_summary,
+        conflict_count, current_op, diff_text, discard_file, merge_base, push_branch, run,
+        snapshot, snapshot_branch, stage_patch, worktree_line, Op, Section,
     };
     use std::path::Path;
     use std::process::Command;
@@ -998,6 +1037,27 @@ mod tests {
         let _ = std::fs::remove_dir_all(&repo);
     }
 
+
+    #[test]
+    fn commit_files_and_diff_narrow_to_one_path() {
+        let repo = scratch("commit-files");
+        run(&repo, &["reset", "-q", "--hard"]).unwrap();
+        std::fs::write(repo.join("a.txt"), "l1\nNEW\nl3\nl4\nl5\nl6\nl7\nl8\n").unwrap();
+        std::fs::write(repo.join("b.txt"), "fresh\n").unwrap();
+        run(&repo, &["add", "."]).unwrap();
+        run(&repo, &["commit", "-qm", "touch both"]).unwrap();
+        let sha = run(&repo, &["rev-parse", "HEAD"]).unwrap().trim().to_string();
+        let files = commit_files(&repo, &sha).unwrap();
+        let paths: Vec<&str> = files.iter().map(|file| file.path.as_str()).collect();
+        assert!(paths.contains(&"a.txt"), "{:?}", files);
+        assert!(paths.contains(&"b.txt"), "{:?}", files);
+        let a = files.iter().find(|file| file.path == "a.txt").unwrap();
+        assert_eq!((a.added, a.removed), (1, 1));
+        let patch = commit_file_diff(&repo, &sha, "a.txt").unwrap();
+        assert!(patch.contains("+NEW"), "{}", patch);
+        assert!(!patch.contains("b.txt"), "{}", patch);
+        let _ = std::fs::remove_dir_all(&repo);
+    }
 
     fn scratch(tag: &str) -> std::path::PathBuf {
         let path = std::env::temp_dir().join(format!("dn-map-{}-{}", tag, std::process::id()));

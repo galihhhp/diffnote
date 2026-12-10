@@ -111,6 +111,8 @@ pub struct App {
     pub editing_id: Option<u64>,
     pub history: Vec<git::CommitEntry>,
     pub history_pick: usize,
+    pub history_files: Vec<git::CommitFile>,
+    pub history_file_pick: usize,
     pub history_diff: Option<crate::diff::DiffDoc>,
     pub history_scroll: usize,
     pub branch_state: git::BranchState,
@@ -153,6 +155,9 @@ pub struct App {
 pub fn doc_key(entry: &FileEntry) -> String {
     format!("{}:{}", entry.path, entry.section.tag())
 }
+
+pub(crate) const HISTORY_SCROLL_DOWN: &str = "C-d";
+pub(crate) const HISTORY_SCROLL_UP: &str = "C-u";
 
 fn key_to_string(key: KeyEvent) -> String {
     match key.code {
@@ -240,6 +245,8 @@ impl App {
             editing_id: None,
             history: Vec::new(),
             history_pick: 0,
+            history_files: Vec::new(),
+            history_file_pick: 0,
             history_diff: None,
             history_scroll: 0,
             branch_state: git::BranchState::default(),
@@ -1078,11 +1085,33 @@ impl App {
     }
 
     pub(crate) fn update_history_diff(&mut self) {
-        self.history_diff = self
+        self.history_files = self
             .history
             .get(self.history_pick)
-            .and_then(|entry| git::commit_diff(&self.repo, &entry.sha).ok())
-            .map(|raw| crate::diff::parse(&raw, "commit"));
+            .and_then(|entry| git::commit_files(&self.repo, &entry.sha).ok())
+            .unwrap_or_default();
+        self.history_file_pick = 0;
+        self.update_history_file_diff();
+    }
+
+    pub(crate) fn update_history_file_diff(&mut self) {
+        self.history_scroll = 0;
+        let Some(entry) = self.history.get(self.history_pick) else {
+            self.history_diff = None;
+            return;
+        };
+        let sha = entry.sha.clone();
+        let Some(path) = self
+            .history_files
+            .get(self.history_file_pick)
+            .map(|file| file.path.clone())
+        else {
+            self.history_diff = None;
+            return;
+        };
+        self.history_diff = git::commit_file_diff(&self.repo, &sha, &path)
+            .ok()
+            .map(|raw| crate::diff::parse(&raw, &path));
     }
 
     pub(crate) fn handle_history(&mut self, pressed: &str) {
@@ -1093,7 +1122,6 @@ impl App {
         if pressed == "Up" || pressed == self.config.key("up") {
             if self.history_pick > 0 {
                 self.history_pick -= 1;
-                self.history_scroll = 0;
                 self.update_history_diff();
             }
             return;
@@ -1101,16 +1129,29 @@ impl App {
         if pressed == "Down" || pressed == self.config.key("down") {
             if self.history_pick + 1 < self.history.len() {
                 self.history_pick += 1;
-                self.history_scroll = 0;
                 self.update_history_diff();
             }
             return;
         }
-        if pressed == "J" {
+        if (pressed == "Left" || pressed == self.config.key("scroll_left"))
+            && self.history_file_pick > 0
+        {
+            self.history_file_pick -= 1;
+            self.update_history_file_diff();
+            return;
+        }
+        if (pressed == "Right" || pressed == self.config.key("scroll_right"))
+            && self.history_file_pick + 1 < self.history_files.len()
+        {
+            self.history_file_pick += 1;
+            self.update_history_file_diff();
+            return;
+        }
+        if pressed == HISTORY_SCROLL_DOWN {
             self.history_scroll = self.history_scroll.saturating_add(6);
             return;
         }
-        if pressed == "K" {
+        if pressed == HISTORY_SCROLL_UP {
             self.history_scroll = self.history_scroll.saturating_sub(6);
             return;
         }
