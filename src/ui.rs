@@ -1181,11 +1181,10 @@ pub fn draw(frame: &mut Frame, app: &App) {
     }
 }
 
-pub(crate) const GIT_GROUPS: [&str; 6] = [
+pub(crate) const GIT_GROUPS: [&str; 5] = [
     "Staging",
     "Commit & branch",
     "Remote",
-    "Conflicts",
     "Stash",
     "Other",
 ];
@@ -1195,10 +1194,8 @@ pub(crate) fn git_group(action: &str) -> usize {
         "stage" | "stage_all" | "unstage" | "unstage_all" | "stage_hunk" | "discard" => 0,
         "commit" | "branchup" | "rename_branch" | "update_branch" | "pick_base" | "refresh" => 1,
         "push" | "force_push" | "pull" => 2,
-        "prev_conflict" | "next_conflict" | "take_ours" | "take_theirs" | "continue_op"
-        | "abort_op" => 3,
-        "stash_push" | "stash_pop" => 4,
-        _ => 5,
+        "stash_push" | "stash_pop" => 3,
+        _ => 4,
     }
 }
 

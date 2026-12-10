@@ -256,7 +256,6 @@ pub fn body(frame: &mut Frame, ctx: &Ctx) -> Option<Vec<Line<'static>>> {
         Mode::Confirm => {
             let (head, sub) = confirm_copy(app);
             let head_color = if app.confirm_action.as_deref() == Some("force_push")
-                || app.confirm_action.as_deref() == Some("abort_op")
                 || app
                     .confirm_action
                     .as_deref()
@@ -579,10 +578,6 @@ fn confirm_copy(app: &App) -> (String, String) {
                 "Runs git push -u origin {} --force-with-lease. Rewrites remote history.",
                 app.branch_state.current
             ),
-        ),
-        Some("abort_op") => (
-            "Abort the operation?".to_string(),
-            "Drops the in-progress merge, rebase, cherry-pick, or revert and every conflict resolution you made.".to_string(),
         ),
         Some(action) if action.starts_with("rename:") => (
             "Rename the current branch?".to_string(),

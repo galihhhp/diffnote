@@ -1,7 +1,5 @@
 use crate::app::*;
-use crate::diff::LineKind;
 use crate::git::{self, Section};
-use anyhow::Result;
 
 impl App {
     pub(crate) fn reject_detached(&mut self) -> bool {
@@ -194,90 +192,6 @@ impl App {
         self.mode = Mode::Normal;
         self.input.clear();
         self.confirm_action = None;
-    }
-
-
-    pub(crate) fn resolved(&mut self, result: Result<()>, success: &str) {
-        let status = match &result {
-            Ok(_) => success.to_string(),
-            Err(error) => error.to_string(),
-        };
-        let _ = self.refresh();
-        self.status = status;
-    }
-
-    pub(crate) fn take_side(&mut self, ours: bool) {
-        if !self.guard() {
-            self.status = "tree changed since render; press gr to refresh".to_string();
-            return;
-        }
-        let Some(entry) = self.current_file().cloned() else {
-            return;
-        };
-        if entry.section != Section::Unmerged {
-            self.status = "this file has no conflicts".to_string();
-            return;
-        }
-        let label = if ours { "kept ours" } else { "kept theirs" };
-        self.resolved(
-            git::checkout_side(&self.repo, &entry.path, ours),
-            &format!("{} {}", entry.path, label),
-        );
-    }
-
-    pub(crate) fn confirm_abort(&mut self) {
-        if git::current_op(&self.repo).is_none() {
-            self.status = "no merge, rebase, cherry-pick, or revert in progress".to_string();
-            return;
-        }
-        self.confirm_action = Some("abort_op".to_string());
-        self.mode = Mode::Confirm;
-        self.status = "Abort? Conflict resolutions in the working tree are lost".to_string();
-    }
-
-    pub(crate) fn run_op(&mut self, cont: bool) {
-        let Some(op) = git::current_op(&self.repo) else {
-            self.status = "no merge, rebase, cherry-pick, or revert in progress".to_string();
-            return;
-        };
-        let label = op.label(&self.repo);
-        let result = if cont {
-            git::continue_op(&self.repo)
-        } else {
-            git::abort_op(&self.repo)
-        };
-        let done = if cont {
-            format!("{} continued", label)
-        } else {
-            format!("{} aborted", label)
-        };
-        self.resolved(result, &done);
-    }
-
-    pub(crate) fn jump_conflict(&mut self, delta: i32) {
-        let positions: Vec<usize> = self
-            .current_doc()
-            .map(|doc| {
-                doc.lines
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, line)| line.kind == LineKind::Conflict)
-                    .map(|(index, _)| index)
-                    .collect()
-            })
-            .unwrap_or_default();
-        if positions.is_empty() {
-            self.status = "no conflict markers in this file".to_string();
-            return;
-        }
-        let target = if delta > 0 {
-            positions.iter().find(|&&item| item > self.cursor)
-        } else {
-            positions.iter().rev().find(|&&item| item < self.cursor)
-        };
-        if let Some(&position) = target {
-            self.cursor = position;
-        }
     }
 
 

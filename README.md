@@ -58,19 +58,20 @@ Run `?` inside diffnote for the full list. Defaults:
 | Group | Keys |
 | --- | --- |
 | Navigate | `Tab` view, `f`/`F` file, `]`/`[` hunk, `o` jump to file, `/` search, `n`/`N` match, `h`/`l`/`0` pan split view |
-| Review | `c` comment, `m` edit note, `1` focus notes, `R` resend, `s` send, `S` target |
+| Review | `c` comment, `m` edit note, `1` focus notes, `x` mark reviewed, `X` next unreviewed, `R` resend, `s` send, `S` target |
 | Git | `g` opens the git command menu, `ga` stage, `gA` stage all, `gu` unstage, `gU` unstage all, `gh` stage hunk, `gd` discard changes to a file (confirmed), `gc` commit, `gr` refresh, `gs` update branch, `gb` new branch, `gB` choose base, `gn` rename, `gl` pull, `gp` push, `gP` force-with-lease push, `gz` stash push (asks for a title), `gZ` stash pop (pick from a list) |
-| Conflicts | `go` keep ours, `gt` keep theirs, `ga` mark resolved, `g]`/`g[` next/prev marker, `gk` continue merge or rebase, `gx` abort it (confirmed) |
-| View | `v` split, `b` comments, `L` commit log, `J`/`K` scroll log diff, `B` inline blame, `K` commit of the cursor line |
-| Tools | `t` new agent tab, `e` editor tab, `E` editor float, `?` help |
+| View | `v` split, `b` comments, `w` wrap, `+`/`-` more/less context, `L` commit log, `J`/`K` scroll log diff, `B` inline blame, `K` commit of the cursor line |
+| Tools | `C-p` command palette, `t` new agent tab, `e` editor tab, `E` editor float, `?` help |
 | Select | `V` select lines, then `A` stage selection or `c` range comment |
-| Scope | `g0` everything, `g1` branch vs base, `g2` staged only, `g3` unstaged only |
+| Scope | `g0` everything, `g1` branch vs base, `g2` staged only, `g3` unstaged only, `g4` since last send |
+
+`C-p` filters every bound key by name, in case you forget one. The mouse works too: the wheel scrolls the diff, the horizontal wheel pans, and a click in the file list selects that file.
 
 Multiline input: `C-j` or `Shift+Enter` for a newline, `Enter` to commit, `C-u` to clear. Pasting multiline text works too.
 
 ## Review scopes
 
-Three lenses on the same repo, plus the default that shows everything:
+Four lenses on the same repo, plus the default that shows everything:
 
 | Key | Shows | Underneath |
 | --- | --- | --- |
@@ -78,8 +79,11 @@ Three lenses on the same repo, plus the default that shows everything:
 | `g1` | the whole branch against the fork point | `git diff $(git merge-base <base> HEAD)` |
 | `g2` | only what the next commit will contain | `git diff --cached` |
 | `g3` | only work done since you last staged | `git diff` |
+| `g4` | only what changed since you last sent comments | `git diff <sent-head>` |
 
 `g1` diffs the **merge base** — the commit where your branch left the base — against the working tree, so it includes commits, staged, and unstaged in one list, tagged `Review`. Work that landed on the base branch after you forked is ignored, the same way a pull request shows it. It does not list untracked files, because `git diff` cannot see them. The header shows `scope <name>` whenever you are not on `g0`.
+
+`g4` diffs the HEAD recorded when you pressed `s`, against the working tree. It falls back to the branch base until you have sent something, and it is the fastest way to review what an agent changed after a round of comments.
 
 Staging while in `g2` or `g3` still works, but the file then moves out of that lens on the next refresh. That is git, not a bug.
 
@@ -93,9 +97,34 @@ Lines you have not committed yet have no blame and no commit popup. Untracked fi
 
 A conflicted file appears once, under `Conflicts`, labelled `UU`/`AA`/`DU`/... in the list and `both modified`/`deleted by us`/... in the diff title. The diff shows the working tree with the markers highlighted, so line numbers match the real file and comments land on the right line.
 
-Resolve one file with `go` (ours) or `gt` (theirs), which checks out that side and stages it, or edit by hand with `e` and press `ga`. When `git status` reports nothing left to resolve, `gk` finishes the merge, rebase, cherry-pick, or revert without opening an editor; `gx` aborts it and drops the resolutions.
+diffnote does not resolve conflicts. Edit the file with `e` until the markers are gone, then stage it with `ga`. Finish or abort the merge, rebase, cherry-pick, or revert with git in the shell.
 
 Commit, `gA`, and `gU` are blocked while conflicts exist, because staging a conflicted file records the markers and `git reset` throws away the conflict stages.
+
+## Sending comments and closing the loop
+
+`s` sends every unsent comment. diffnote records the HEAD it was at, so `g4` afterwards shows only what changed since that send — you review the agent's work instead of the whole branch again.
+
+`.diffnote/last-send.json` carries the same batch as JSON with stable ids, for a harness that would rather parse than read markdown. Comments move through `open` → `sent` → `resolved`, and a comment whose anchored line has disappeared is marked **likely fixed** instead of orphan, so you can see what the agent actually addressed.
+
+Two commands let the agent close the loop, and let CI gate on it:
+
+```sh
+diffnote resolve 12 --note "renamed the field"
+diffnote check
+```
+
+`resolve` marks a comment resolved. `check` lists every open comment and exits 1 if any remain.
+
+## Export
+
+```sh
+diffnote export                # writes .diffnote/review.html, prints the path
+diffnote export --json         # same data on stdout
+diffnote export --scope all    # working tree instead of branch vs base
+```
+
+The HTML is one self-contained file: colored diff per file with its comments underneath. For a reviewer who will not install a TUI.
 
 ## Config
 
@@ -112,6 +141,7 @@ new_tab_agent = "pi"
 clipboard_command = "pbcopy"
 editor_command = "nvim"
 base_branch = "main"
+theme = "dark"
 update_command = "{update_script} {base}"
 branchup_command = "{branchup_script} {branch} --base {base}"
 
@@ -135,6 +165,7 @@ cline = 'cline "Please address the review comments in {file}"'
 | `clipboard_command` | Any program reading stdin; auto-detected across macOS/Wayland/X11 |
 | `editor_command` | Overridden by `$DIFFNOTE_NVIM`, then `$VISUAL`, then `$EDITOR` |
 | `split`, `show_comments` | Default pane visibility; toggled with `v` and `b` |
+| `theme` | `dark` or `light`; the light palette swaps the tints used for changed words and added/removed lines |
 | `base_branch` | Branch to compare against; header shows ahead/behind and "up to date"; `p` changes it for the session from a list of local branches |
 | `rename_branch`, `push` | Key bindings for `gn` (rename current branch) and `gp` (`git push -u origin HEAD`), both confirmed before running |
 | `update_command`, `branchup_command` | Shell commands run with `gs` / `gb`; `{base}` and `{branch}` expand before running |
@@ -157,9 +188,9 @@ The bottom row is split in two: comments take 70% on the left, the stash list 30
 
 ## Local state
 
-diffnote writes `.diffnote/comments.json` (your review notes) and `.diffnote/inbox/*.md` (payload snapshots) inside each repo. It adds `.diffnote/` to that repo's `.git/info/exclude`, which is local and never committed — no `.gitignore` changes needed in your projects.
+diffnote writes one `.diffnote/` directory inside each repo: `comments.json` for your review notes, `inbox/*.md` for payload snapshots, `session.json` for reviewed marks, pane layout, and an unsent comment draft, `last-send.json` for the last batch, and `review.html` when you export. It adds `.diffnote/` to that repo's `.git/info/exclude`, which is local and never committed — no `.gitignore` changes needed in your projects.
 
-Comments survive restarts and re-anchor to the matching line when the diff changes; comments that no longer match are marked orphan instead of being dropped.
+Comments survive restarts and re-anchor to the matching line when the diff changes; comments that no longer match are marked orphan instead of being dropped. Reviewed marks and pane toggles come back too, and a comment you were typing is restored to the same file and line after a crash. Reviewed marks are keyed to the commit pair under review, so they reset when HEAD moves.
 
 ## Optional Rex integration
 

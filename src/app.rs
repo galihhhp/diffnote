@@ -1046,12 +1046,6 @@ impl App {
             }
             "stash_push" => self.open_stash_title(),
             "stash_pop" => self.open_stash_picker(),
-            "take_ours" => self.take_side(true),
-            "take_theirs" => self.take_side(false),
-            "continue_op" => self.run_op(true),
-            "abort_op" => self.confirm_abort(),
-            "next_conflict" => self.jump_conflict(1),
-            "prev_conflict" => self.jump_conflict(-1),
             "stage_selection" => {
                 if let Some(anchor) = self.visual_anchor {
                     self.queue(
@@ -1737,10 +1731,6 @@ impl App {
             };
             if let Some(message) = action.strip_prefix("commit:") {
                 self.do_commit(message.to_string());
-                return;
-            }
-            if action == "abort_op" {
-                self.run_op(false);
                 return;
             }
             let (command, label) = match action.as_str() {

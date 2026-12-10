@@ -308,12 +308,6 @@ pub fn conflict_count(repo: &Path) -> usize {
         .count()
 }
 
-pub fn checkout_side(repo: &Path, path: &str, ours: bool) -> Result<()> {
-    let flag = if ours { "--ours" } else { "--theirs" };
-    run(repo, &["checkout", flag, "--", path])?;
-    run(repo, &["add", "--", path]).map(|_| ())
-}
-
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Op {
     Merge,
@@ -377,28 +371,6 @@ pub fn current_op(repo: &Path) -> Option<Op> {
         return Some(Op::Revert);
     }
     None
-}
-
-pub fn continue_op(repo: &Path) -> Result<()> {
-    match current_op(repo) {
-        Some(Op::Merge) => run(repo, &["commit", "--no-edit"]).map(|_| ()),
-        Some(Op::Rebase) => run(repo, &["-c", "core.editor=true", "rebase", "--continue"]).map(|_| ()),
-        Some(Op::CherryPick) => {
-            run(repo, &["-c", "core.editor=true", "cherry-pick", "--continue"]).map(|_| ())
-        }
-        Some(Op::Revert) => run(repo, &["-c", "core.editor=true", "revert", "--continue"]).map(|_| ()),
-        None => Err(anyhow!("no merge, rebase, cherry-pick, or revert in progress")),
-    }
-}
-
-pub fn abort_op(repo: &Path) -> Result<()> {
-    match current_op(repo) {
-        Some(Op::Merge) => run(repo, &["merge", "--abort"]).map(|_| ()),
-        Some(Op::Rebase) => run(repo, &["rebase", "--abort"]).map(|_| ()),
-        Some(Op::CherryPick) => run(repo, &["cherry-pick", "--abort"]).map(|_| ()),
-        Some(Op::Revert) => run(repo, &["revert", "--abort"]).map(|_| ()),
-        None => Err(anyhow!("no merge, rebase, cherry-pick, or revert in progress")),
-    }
 }
 
 pub fn stage_file(repo: &Path, path: &str) -> Result<()> {
@@ -939,7 +911,7 @@ pub fn commit(repo: &Path, message: &str) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::{
-        abort_op, augment_path, checkout_side, conflict_count, continue_op, current_op,
+        augment_path, conflict_count, current_op,
         blame_line, commit_summary, diff_text, discard_file, run, run_shell, snapshot,
         merge_base, push_branch, snapshot_branch, stage_patch, strip_ansi, worktree_line, age_label,
         Op, Section,
@@ -1315,52 +1287,6 @@ mod tests {
         );
         let main = doc.lines.iter().find(|line| line.text == "MAIN").unwrap();
         assert_eq!(main.new_no, Some(3));
-        let _ = std::fs::remove_dir_all(&repo);
-    }
-
-    #[test]
-    fn taking_a_side_resolves_the_file() {
-        let repo = scratch_conflict("ours");
-        checkout_side(&repo, "f.txt", true).unwrap();
-        assert_eq!(conflict_count(&repo), 0);
-        assert_eq!(
-            std::fs::read_to_string(repo.join("f.txt")).unwrap(),
-            "one\nMAIN\nthree\n"
-        );
-        let _ = checkout_side(&repo, "f.txt", false);
-        assert_eq!(
-            std::fs::read_to_string(repo.join("f.txt")).unwrap(),
-            "one\nMAIN\nthree\n"
-        );
-        let _ = std::fs::remove_dir_all(&repo);
-
-        let repo = scratch_conflict("theirs");
-        checkout_side(&repo, "f.txt", false).unwrap();
-        assert_eq!(
-            std::fs::read_to_string(repo.join("f.txt")).unwrap(),
-            "one\nSIDE\nthree\n"
-        );
-        assert_eq!(conflict_count(&repo), 0);
-        let _ = std::fs::remove_dir_all(&repo);
-    }
-
-    #[test]
-    fn continue_and_abort_finish_the_merge() {
-        let repo = scratch_conflict("cont");
-        checkout_side(&repo, "f.txt", true).unwrap();
-        continue_op(&repo).unwrap();
-        assert_eq!(current_op(&repo), None);
-        let log = run(&repo, &["log", "-1", "--format=%s"]).unwrap();
-        assert!(log.contains("side"), "{}", log);
-
-        let repo2 = scratch_conflict("abort");
-        abort_op(&repo2).unwrap();
-        assert_eq!(current_op(&repo2), None);
-        assert_eq!(
-            std::fs::read_to_string(repo2.join("f.txt")).unwrap(),
-            "one\nMAIN\nthree\n"
-        );
-        let _ = std::fs::remove_dir_all(&repo2);
         let _ = std::fs::remove_dir_all(&repo);
     }
 
