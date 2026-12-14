@@ -218,15 +218,21 @@ One `.diffnote/` per repo: `comments.json`, `inbox/*.md`, `session.json`, `last-
 Comments survive restarts and re-anchor when the diff moves; unmatched ones are marked orphan, not dropped. Reviewed marks reset when HEAD moves.
 
 ## Optional Rex integration
+`rex/diffnote.lua` adds a `diffnote_open` action to Rex. It opens diffnote in a floating pane on the focused agent, and opens it on the folder that agent is working in.
 
-`rex/diffnote.lua` binds `cmd+shift+r` to a floating pane beside the focused agent. It is optional. The plugin resolves the binary through an interactive shell because the Rex server runs with a minimal `PATH`. After editing `init.lua`, run `rex api call server.config_reload '{}'`.
-
-```lua
-dofile(os.getenv("HOME") .. "/path/to/diffnote/rex/diffnote.lua")
-  .setup({ key = "cmd+shift+r" })
+```sh
+mkdir -p ~/.config/rex/plugins/diffnote && curl -fsSL https://raw.githubusercontent.com/galihhhp/diffnote/main/rex/diffnote.lua -o ~/.config/rex/plugins/diffnote/init.lua
 ```
 
-`key = false` keeps only the `diffnote_open` palette action; `command`, `ratio`, `float` and `bounds` are overridable.
+Then add this to `~/.config/rex/init.lua`, and run `rex api call server.config_reload '{}'`:
+
+```lua
+require("plugins.diffnote").setup({ key = "cmd+shift+r" })
+```
+
+Without `key`, only the `diffnote_open` palette action is defined. `command`, `ratio`, `float` and `bounds` are overridable too; `float = false` opens a split instead of a floating pane.
+
+The plugin resolves the binary through an interactive shell because the Rex server runs with a minimal `PATH`.
 
 ## Contributing
 

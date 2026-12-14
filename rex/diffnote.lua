@@ -4,7 +4,7 @@ local TERMINAL = "com.superlogical.terminal"
 local LABEL = "diffnote"
 
 M.config = {
-  key = "cmd+shift+r",
+  key = nil,
   command = "diffnote",
   ratio = 0.4,
   float = true,
