@@ -118,8 +118,12 @@ pub struct Draft {
 
 #[derive(Default, Debug, serde::Serialize, serde::Deserialize)]
 pub struct CommentStore {
+    #[serde(default)]
+    pub version: u32,
     pub items: Vec<Comment>,
     next_id: u64,
+    #[serde(skip)]
+    blocked: bool,
 }
 
 impl CommentStore {
@@ -344,10 +348,17 @@ impl CommentStore {
     }
 
     pub fn save(&self, repo: &Path) -> std::io::Result<()> {
+        if self.blocked {
+            return Err(std::io::Error::other(
+                "comments.json was written by a newer diffnote; upgrade before saving",
+            ));
+        }
         let dir = repo.join(".diffnote");
         std::fs::create_dir_all(&dir)?;
         crate::git::ensure_excluded(repo);
-        let text = serde_json::to_string_pretty(self).unwrap_or_default();
+        let mut value = serde_json::to_value(self)?;
+        crate::state::stamp(&mut value);
+        let text = serde_json::to_string_pretty(&value).unwrap_or_default();
         std::fs::write(dir.join("comments.json"), text)
     }
 
@@ -358,7 +369,26 @@ impl CommentStore {
         else {
             return CommentStore::default();
         };
-        let Ok(mut store) = serde_json::from_str::<CommentStore>(&text) else {
+        let Ok(mut value) = serde_json::from_str::<serde_json::Value>(&text) else {
+            return CommentStore::default();
+        };
+        let Some(found) = crate::state::version_of(&value) else {
+            return CommentStore::default();
+        };
+        if found > crate::state::VERSION {
+            eprintln!(
+                "{} is version {}; this diffnote reads up to {} - upgrade before editing comments",
+                path.display(),
+                found,
+                crate::state::VERSION
+            );
+            return CommentStore {
+                blocked: true,
+                ..CommentStore::default()
+            };
+        }
+        crate::state::stamp(&mut value);
+        let Ok(mut store) = serde_json::from_value::<CommentStore>(value) else {
             return CommentStore::default();
         };
         store.next_id = store.items.iter().map(|item| item.id).max().unwrap_or(0);
@@ -547,5 +577,34 @@ mod tests {
         store.mark_ids_sent("sha", &[2]);
         assert!(!store.items[0].sent);
         assert!(store.items[1].sent);
+    }
+
+    #[test]
+    fn state_file_stamps_version_and_refuses_a_newer_one() {
+        let repo = std::env::temp_dir().join(format!("diffnote-comments-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&repo);
+        std::fs::create_dir_all(repo.join(".diffnote")).unwrap();
+        std::fs::write(
+            repo.join(".diffnote/comments.json"),
+            r#"{"items": [], "next_id": 0}"#,
+        )
+        .unwrap();
+        let store = CommentStore::load(&repo);
+        assert_eq!(store.version, crate::state::VERSION as u32);
+        store.save(&repo).unwrap();
+        let text = std::fs::read_to_string(repo.join(".diffnote/comments.json")).unwrap();
+        let saved: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(saved["version"], crate::state::VERSION);
+
+        std::fs::write(
+            repo.join(".diffnote/comments.json"),
+            r#"{"version": 99, "items": [], "next_id": 0}"#,
+        )
+        .unwrap();
+        let newer = CommentStore::load(&repo);
+        assert!(newer.save(&repo).is_err());
+        let untouched = std::fs::read_to_string(repo.join(".diffnote/comments.json")).unwrap();
+        assert!(untouched.contains("99"));
+        let _ = std::fs::remove_dir_all(&repo);
     }
 }

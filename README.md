@@ -2,7 +2,7 @@
 
 A terminal UI for reviewing git diffs, leaving line comments, staging changes, committing, and sending those comments to a coding agent.
 
-Repo: [github.com/galihhhp/diffnote](https://github.com/galihhhp/diffnote)
+Repo: [github.com/galihhhp/diffnote](https://github.com/galihhhp/diffnote) · Changelog: [CHANGELOG.md](CHANGELOG.md)
 
 It combines a focused one-file-at-a-time review (like `reviewr`) with a git panel (like `lazygit`). By default it shows the file list, a split diff, and the comment list. Each pane can be toggled.
 
@@ -14,7 +14,7 @@ Works in any terminal. Agent delivery works through Rex, tmux, a filesystem inbo
 curl --proto '=https' --tlsv1.2 -LsSf https://github.com/galihhhp/diffnote/releases/latest/download/diffnote-installer.sh | sh
 ```
 
-Installs to `~/.local/bin/diffnote`. Prebuilt for macOS (Intel and Apple Silicon) and Linux (x86_64 and aarch64), so no Rust toolchain is needed.
+Installs to `~/.local/bin/diffnote`. Prebuilt for macOS (Intel and Apple Silicon) and Linux (x86_64 and aarch64), so no Rust toolchain is needed. Windows gets a zip in the release assets: unzip `diffnote-x86_64-pc-windows-msvc.zip` and put `diffnote.exe` on your PATH.
 
 Check it:
 
@@ -28,8 +28,6 @@ From source, Rust 1.98+:
 cargo install --git https://github.com/galihhhp/diffnote.git
 ```
 
-Only `git` is required at runtime:
-
 | Feature | Needs |
 | --- | --- |
 | Core review/staging/commit | `git` |
@@ -37,6 +35,8 @@ Only `git` is required at runtime:
 | New agent tab / editor open | `rex`, `tmux`, or `zellij` |
 | Clipboard target | `pbcopy` (macOS), `wl-copy`, `xclip`, or `xsel` |
 | Editor open | `$EDITOR` / `$VISUAL` (default `nvim`) |
+| `diffnote upgrade` | `curl`, `tar`, and `shasum` or `sha256sum` for the checksum |
+| Background update check | `curl`; skipped silently without it |
 
 ## Troubleshooting
 
@@ -134,15 +134,36 @@ diffnote does not resolve conflicts: edit with `e` until the markers are gone, s
 
 `.diffnote/last-send.json` carries the same batch as JSON with stable ids. Comments move `open` → `sent` → `resolved`, and one whose anchored line disappeared is marked **likely fixed** instead of orphan.
 
-Agents read and write the same store:
+Agents read and write the same store. Stable since 1.0, see [Stability](#stability):
 
 ```sh
-diffnote review --json          # open comments with ids, kinds, code
+diffnote review --json                # open comments with ids, kinds, code
+diffnote review add src/a.rs:12 "use the shared helper" --kind issue
 diffnote review reply 12 "renamed in 4f2a, the rest is unchanged"
 diffnote review wontfix 13 "intentional: this path stays public"
 diffnote resolve 12 --note "renamed the field"
-diffnote check                  # exits 1 while comments stay open, for CI
+diffnote check                        # exits 1 while comments stay open, for CI
 ```
+
+| Command | Exit codes | Stdout |
+| --- | --- | --- |
+| `review list --json` (or `review --json`) | 0 | JSON array of open comments |
+| `review add <path>:<line> <text> [--kind note\|nit\|issue\|question]` | 0 added, 1 line not in the diff, 2 usage | `added comment #<id> on <path>:<line>` |
+| `review reply <id> <text>` | 0 replied, 1 unknown id, 2 usage | `replied to comment <id>` |
+| `review wontfix <id> [text]` | 0 closed, 1 unknown id, 2 usage | `closed comment <id>` |
+| `resolve <id> [--note text]` | 0 resolved, 1 unknown id, 2 usage | `resolved comment <id>` |
+| `check` | 0 none open, 1 open | one `#<id> <path>:<line> <first line>` per open comment |
+| `export --json [--scope branch\|all]` | 0 | JSON object, see below |
+
+A `review list --json` item and a `last-send.json` item are the same shape:
+
+```json
+{ "id": 12, "kind": "issue", "path": "src/a.rs", "side": "right",
+  "line": "4-6", "text": "use the shared helper", "code": ["..."],
+  "addressed": false, "replies": [] }
+```
+
+`line` is `"file"` for a file-level comment (`review add <path> <text>` with no `:line`), otherwise `N` or `N-M`. `export --json` returns `{ "head", "base", "scope", "files": [{ "path", "section", "comments" }], "comments": [{ "id", "path", "side", "line", "text", "state", "resolution" }] }`, where `state` is `open`, `sent`, `likely fixed` or `resolved`. `.diffnote/last-send-meta.json` holds `{ "count", "payload", "repo" }` for the `on_send` hook.
 
 `resolve` and `wontfix` close a comment. `review reply` records the answer and ships it in the next payload as `You replied: …`. `check` lists open comments and exits 1 if any remain.
 
@@ -213,7 +234,7 @@ Comments take 60% on the left, the stash list 40% on the right. `p` focuses comm
 
 ## Local state
 
-One `.diffnote/` per repo: `comments.json`, `inbox/*.md`, `session.json`, `last-send.json`, `review.html`. It is added to `.git/info/exclude`, never committed, so your projects need no `.gitignore` changes.
+One `.diffnote/` per repo: `comments.json`, `inbox/*.md`, `session.json`, `last-send.json`, `review.html`. It is added to `.git/info/exclude`, never committed, so your projects need no `.gitignore` changes. `comments.json` and `session.json` carry a `version` field (currently `1`); see [Stability](#stability).
 
 Comments survive restarts and re-anchor when the diff moves; unmatched ones are marked orphan, not dropped. Reviewed marks reset when HEAD moves.
 
@@ -234,6 +255,18 @@ Without `key`, only the `diffnote_open` palette action is defined. `command`, `r
 
 The plugin resolves the binary through an interactive shell because the Rex server runs with a minimal `PATH`.
 
+## Stability
+
+1.0 freezes what other tools depend on:
+
+| Frozen | May change |
+| --- | --- |
+| CLI subcommands, flags, exit codes and JSON fields in the agent contract | TUI layout, keymap defaults, status-line wording, help text |
+| `.diffnote/comments.json`, `session.json`, `last-send.json` fields | New optional config keys and new JSON fields, added without breaking existing ones |
+| Config keys in `config.example.toml`; a rename warns and keeps the old key working | Internal modules and file formats outside `.diffnote/` |
+
+`comments.json` and `session.json` carry `version: 1`. A file written by a newer diffnote is loaded read-only: the CLI warns and refuses to overwrite it, so an old binary never eats new notes.
+
 ## Contributing
 
 Issues and pull requests are welcome at [github.com/galihhhp/diffnote](https://github.com/galihhhp/diffnote).
@@ -241,6 +274,13 @@ Issues and pull requests are welcome at [github.com/galihhhp/diffnote](https://g
 ```sh
 cargo test
 cargo clippy --all-targets
+```
+
+Release a version (refuses a dirty tree or an existing tag, runs tests, bumps `Cargo.toml` and `Cargo.lock`, commits `chore(release): vX.Y.Z`, tags `vX.Y.Z`, pushes branch and tag; the pushed tag makes cargo-dist publish the GitHub release):
+
+```sh
+scripts/release.sh 1.0.0
+scripts/release.sh --push
 ```
 
 ## License

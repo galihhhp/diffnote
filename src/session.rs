@@ -25,6 +25,8 @@ pub struct UndoDiscard {
 #[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct Session {
     #[serde(default)]
+    pub version: u32,
+    #[serde(default)]
     pub split: Option<bool>,
     #[serde(default)]
     pub show_comments: Option<bool>,
@@ -52,23 +54,51 @@ pub struct Session {
     pub rounds: Vec<Round>,
     #[serde(default)]
     pub undo: Option<UndoDiscard>,
+    #[serde(skip)]
+    blocked: bool,
 }
 
 impl Session {
     pub fn load(repo: &Path) -> Session {
         let path = repo.join(".diffnote/session.json");
-        match std::fs::read_to_string(path) {
-            Ok(text) => serde_json::from_str(&text).unwrap_or_default(),
-            Err(_) => Session::default(),
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            return Session::default();
+        };
+        let Ok(mut value) = serde_json::from_str::<serde_json::Value>(&text) else {
+            return Session::default();
+        };
+        let Some(found) = crate::state::version_of(&value) else {
+            return Session::default();
+        };
+        if found > crate::state::VERSION {
+            eprintln!(
+                "{} is version {}; this diffnote reads up to {} - upgrade before saving",
+                path.display(),
+                found,
+                crate::state::VERSION
+            );
+            return Session {
+                blocked: true,
+                ..Session::default()
+            };
         }
+        crate::state::stamp(&mut value);
+        serde_json::from_value(value).unwrap_or_default()
     }
 
     pub fn save(&self, repo: &Path) {
+        if self.blocked {
+            return;
+        }
         let dir = repo.join(".diffnote");
         if std::fs::create_dir_all(&dir).is_err() {
             return;
         }
-        if let Ok(text) = serde_json::to_string_pretty(self) {
+        let Ok(mut value) = serde_json::to_value(self) else {
+            return;
+        };
+        crate::state::stamp(&mut value);
+        if let Ok(text) = serde_json::to_string_pretty(&value) {
             let _ = std::fs::write(dir.join("session.json"), text);
         }
     }
@@ -167,5 +197,32 @@ mod tests {
         let undo = parsed.undo.unwrap();
         assert_eq!(undo.backup, "deadbee");
         assert_eq!(undo.path, "src/a.rs");
+    }
+
+    #[test]
+    fn state_file_round_trips_its_version_and_refuses_a_newer_one() {
+        let repo = std::env::temp_dir().join(format!("diffnote-session-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&repo);
+        std::fs::create_dir_all(&repo).unwrap();
+        let mut session = Session::default();
+        session.split = Some(true);
+        session.save(&repo);
+        let text = std::fs::read_to_string(repo.join(".diffnote/session.json")).unwrap();
+        let saved: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(saved["version"], crate::state::VERSION as u32);
+        let loaded = Session::load(&repo);
+        assert!(loaded.blocked == false);
+        assert_eq!(loaded.split, Some(true));
+
+        std::fs::write(
+            repo.join(".diffnote/session.json"),
+            r#"{"version": 99, "split": true}"#,
+        )
+        .unwrap();
+        let newer = Session::load(&repo);
+        newer.save(&repo);
+        let untouched = std::fs::read_to_string(repo.join(".diffnote/session.json")).unwrap();
+        assert_eq!(untouched, r#"{"version": 99, "split": true}"#);
+        let _ = std::fs::remove_dir_all(&repo);
     }
 }
