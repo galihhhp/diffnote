@@ -12,6 +12,7 @@ mod theme;
 mod transport;
 mod ui;
 mod ui_overlay;
+mod upgrade;
 
 use anyhow::Result;
 use crossterm::event::{
@@ -66,6 +67,9 @@ fn main() -> Result<()> {
         }
     }
     if let Some(command) = args.first() {
+        if command == "upgrade" {
+            return upgrade::run(&args[1..]);
+        }
         if command == "resolve" {
             return cli_resolve(&repo, &args[1..]);
         }
@@ -79,6 +83,7 @@ fn main() -> Result<()> {
             return cli_review(&repo, &args[1..]);
         }
     }
+    upgrade::spawn_check();
     let mut terminal = ratatui::init();
     let previous_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
@@ -102,6 +107,7 @@ fn main() -> Result<()> {
         }
         None => {}
     }
+    upgrade::nudge();
     Ok(())
 }
 
@@ -330,7 +336,8 @@ Review comments (for agents):\n  \
   diffnote review wontfix <id> [text]\n  \
   diffnote resolve <id> [--note TEXT]\n  \
   diffnote check                exit 1 while comments are open\n  \
-  diffnote export --format html|json\n\n\
+  diffnote export --format html|json\n  \
+  diffnote upgrade [--check]    update to the latest release\n\n\
 Keys: press ? inside the TUI.\n\
 Docs: https://github.com/galihhhp/diffnote",
         env!("CARGO_PKG_VERSION")
