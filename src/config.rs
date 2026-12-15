@@ -264,6 +264,7 @@ impl Config {
             adapters: vec![
                 "rex".to_string(),
                 "tmux".to_string(),
+                "zellij".to_string(),
                 "inbox".to_string(),
                 "clipboard".to_string(),
             ],

@@ -57,13 +57,17 @@ fi
 echo "==> cargo test"
 cargo test
 
-echo "==> bump to $VERSION"
-sed -i.bak "s/^version = \".*\"/version = \"$VERSION\"/" Cargo.toml
-rm -f Cargo.toml.bak
-cargo metadata --format-version 1 >/dev/null
-
-git add Cargo.toml Cargo.lock
-git commit -m "chore(release): v$VERSION"
+CURRENT_VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
+if [ "$CURRENT_VERSION" = "$VERSION" ]; then
+  echo "==> Cargo.toml is already at $VERSION; tagging the current commit"
+else
+  echo "==> bump to $VERSION"
+  sed -i.bak "s/^version = \".*\"/version = \"$VERSION\"/" Cargo.toml
+  rm -f Cargo.toml.bak
+  cargo metadata --format-version 1 >/dev/null
+  git add Cargo.toml Cargo.lock
+  git commit -m "chore(release): v$VERSION"
+fi
 git tag -a "v$VERSION" -m "chore: Release diffnote version $VERSION"
 git push -u origin HEAD
 git push origin "v$VERSION"
