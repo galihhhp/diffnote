@@ -687,9 +687,9 @@ impl App {
                     return;
                 }
                 let row = (mouse.row - y - 1) as usize;
-                let index = self.files_offset.get() + row;
-                if index < self.snapshot.files.len() {
-                    self.selected = index;
+                let row = self.files_offset.get() + row;
+                if let Some(Some(index)) = crate::ui::file_rows(self).get(row) {
+                    self.selected = *index;
                     self.cursor = 0;
                     self.h_scroll = 0;
                 }

@@ -48,6 +48,7 @@ return out
 pub enum Target {
     Rex { session: String, block: String },
     Tmux { pane: String },
+    Zellij { pane: String },
     NewTab,
     Spawn,
     Inbox,
@@ -59,6 +60,7 @@ impl Target {
         match self {
             Target::Rex { .. } => "rex".to_string(),
             Target::Tmux { pane } => format!("tmux {}", pane),
+            Target::Zellij { pane } => format!("zellij {}", pane),
             Target::NewTab => "new tab".to_string(),
             Target::Spawn => "headless".to_string(),
             Target::Inbox => "inbox".to_string(),
@@ -70,6 +72,7 @@ impl Target {
         match self {
             Target::Rex { session, block } => format!("rex\t{}\t{}", session, block),
             Target::Tmux { pane } => format!("tmux\t{}", pane),
+            Target::Zellij { pane } => format!("zellij\t{}", pane),
             Target::NewTab => "newtab".to_string(),
             Target::Spawn => "spawn".to_string(),
             Target::Inbox => "inbox".to_string(),
@@ -86,6 +89,9 @@ impl Target {
                 Some(Target::Rex { session, block })
             }
             "tmux" => Some(Target::Tmux {
+                pane: parts.next()?.to_string(),
+            }),
+            "zellij" => Some(Target::Zellij {
                 pane: parts.next()?.to_string(),
             }),
             "newtab" => Some(Target::NewTab),
@@ -322,7 +328,9 @@ pub fn candidates(
         found.extend(tmux_candidates(agents));
     }
     found.sort_by_key(|a| std::cmp::Reverse(a.active));
-    if (in_rex() && which("rex")) || std::env::var_os("TMUX").is_some() {
+    let zellij =
+        adapters.iter().any(|name| name == "zellij") && std::env::var_os("ZELLIJ_PANE_ID").is_some();
+    if (in_rex() && which("rex")) || std::env::var_os("TMUX").is_some() || zellij {
         found.push(Candidate {
             label: format!("New tab: {} with these comments", agent_name),
             active: false,
@@ -485,9 +493,31 @@ fn spawn_new_tab(
     let file = inbox_file(repo, payload)?;
     let command = render_template(command_template, &file);
     if session.is_empty() {
+        if std::env::var_os("ZELLIJ_PANE_ID").is_some() {
+            let label = format!("diffnote {}", agent_name);
+            Command::new("zellij")
+                .args([
+                    "action",
+                    "new-tab",
+                    "-n",
+                    &label,
+                    "-c",
+                    &repo.display().to_string(),
+                    "--",
+                    "sh",
+                    "-c",
+                    &command,
+                ])
+                .status()?;
+            return Ok(format!(
+                "opened zellij tab: {} ({})",
+                agent_name,
+                file.display()
+            ));
+        }
         if std::env::var_os("TMUX").is_none() {
             return Err(anyhow!(
-                "new tab needs Rex or tmux; use the send picker for other targets"
+                "new tab needs Rex, tmux, or zellij; use the send picker for other targets"
             ));
         }
         let label = format!("diffnote {}", agent_name);
@@ -564,9 +594,12 @@ pub fn open_editor(
                 .map(str::to_string)
         })
         .unwrap_or_default();
-    if session.is_empty() && std::env::var_os("TMUX").is_none() {
+    if session.is_empty()
+        && std::env::var_os("TMUX").is_none()
+        && std::env::var_os("ZELLIJ_PANE_ID").is_none()
+    {
         return Err(anyhow!(
-            "editor open needs Rex or tmux; use the inbox/clipboard targets instead"
+            "editor open needs Rex, tmux, or zellij; use the inbox/clipboard targets instead"
         ));
     }
     let stamp = std::time::SystemTime::now()
@@ -583,6 +616,23 @@ pub fn open_editor(
         shell_quote(&file.display().to_string()),
         shell_quote(&marker.display().to_string())
     );
+    if session.is_empty() && std::env::var_os("ZELLIJ_PANE_ID").is_some() {
+        Command::new("zellij")
+            .args([
+                "action",
+                "new-tab",
+                "-n",
+                "diffnote nvim",
+                "-c",
+                &repo.display().to_string(),
+                "--",
+                "sh",
+                "-c",
+                &command,
+            ])
+            .status()?;
+        return Ok(marker);
+    }
     if session.is_empty() {
         Command::new("tmux")
             .args([
@@ -674,6 +724,17 @@ pub fn send(
                     .status()?;
             }
             Ok(format!("sent to tmux pane {}", pane))
+        }
+        Target::Zellij { pane } => {
+            Command::new("zellij")
+                .args(["action", "write-chars", "-p", pane.as_str(), &wrapped])
+                .status()?;
+            if mode == SendMode::Submit {
+                Command::new("zellij")
+                    .args(["action", "write", "-p", pane.as_str(), "13"])
+                    .status()?;
+            }
+            Ok(format!("sent to zellij pane {}", pane))
         }
         Target::Spawn => spawn_headless(repo, payload, config),
         Target::NewTab => spawn_new_tab(

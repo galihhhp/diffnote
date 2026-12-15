@@ -147,7 +147,7 @@ pub fn root_in(repo: &Path) -> Result<PathBuf> {
 }
 
 pub fn status_lines(repo: &Path) -> Vec<String> {
-    run(repo, &["status", "--porcelain=v1"])
+    run(repo, &["status", "--porcelain=v1", "-uall"])
         .map(|text| text.lines().map(str::to_string).collect())
         .unwrap_or_default()
 }

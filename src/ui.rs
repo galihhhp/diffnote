@@ -543,71 +543,112 @@ fn diff_lines(app: &App, doc: &DiffDoc, key: &str) -> Vec<Line<'static>> {
         .collect()
 }
 
+pub(crate) fn file_rows(app: &App) -> Vec<Option<usize>> {
+    let mut rows = Vec::new();
+    let mut last: Option<Section> = None;
+    for (index, entry) in app.snapshot.files.iter().enumerate() {
+        if last != Some(entry.section) {
+            rows.push(None);
+            last = Some(entry.section);
+        }
+        rows.push(Some(index));
+    }
+    rows
+}
+
+fn status_label(status: &str) -> &'static str {
+    match status.trim() {
+        "??" => "new",
+        _ if status.contains('U') => "conf",
+        _ if status.contains('D') => "del",
+        _ if status.contains('A') => "new",
+        _ if status.contains('R') => "ren",
+        _ if status.contains('C') => "cp",
+        _ if status.contains('M') => "mod",
+        _ if status.contains('T') => "typ",
+        _ => "?",
+    }
+}
+
 fn draw_files(frame: &mut Frame, app: &App, area: Rect) {
     let t = app.theme();
-    let items: Vec<ListItem> = app
-        .snapshot
-        .files
-        .iter()
-        .enumerate()
-        .map(|(index, entry)| {
-            let selected = index == app.selected;
-            let marker = if selected { ">" } else { " " };
-            let reviewed = app.session.is_reviewed(&app.review_key, &entry.path);
-            let color = section_color(entry.section, &t);
-            let comment_count = app
-                .comments
-                .items
+    let mut items: Vec<ListItem> = Vec::new();
+    let mut last: Option<Section> = None;
+    for (index, entry) in app.snapshot.files.iter().enumerate() {
+        if last != Some(entry.section) {
+            last = Some(entry.section);
+            let count = app
+                .snapshot
+                .files
                 .iter()
-                .filter(|comment| comment.path == entry.path)
+                .filter(|item| item.section == entry.section)
                 .count();
-            let path_style = if selected {
-                Style::default().fg(color).add_modifier(Modifier::BOLD)
-            } else {
-                Style::default().fg(color)
-            };
-            let path_style = if reviewed {
-                path_style.add_modifier(Modifier::DIM)
-            } else {
-                path_style
-            };
-            let mut spans = vec![
+            items.push(ListItem::new(Line::from(vec![
+                Span::raw("  "),
                 Span::styled(
-                    marker,
-                    if selected {
-                        Style::default().fg(t.ok).add_modifier(Modifier::BOLD)
-                    } else {
-                        Style::default().fg(t.dim)
-                    },
+                    format!("{} {}", entry.section.title().to_uppercase(), count),
+                    Style::default()
+                        .fg(section_color(entry.section, &t))
+                        .add_modifier(Modifier::BOLD),
                 ),
-                Span::raw(" "),
-                Span::styled("▌", Style::default().fg(color).add_modifier(Modifier::BOLD)),
-                Span::raw(" "),
-                Span::styled(
-                    format!("{:>2}", entry.status),
-                    Style::default().fg(status_color(&entry.status, &t)),
-                ),
-                Span::raw(" "),
-                Span::styled(
-                    if reviewed { "✓" } else { " " },
-                    if reviewed {
-                        Style::default().fg(t.ok).add_modifier(Modifier::BOLD)
-                    } else {
-                        Style::default().fg(t.dim)
-                    },
-                ),
-                Span::raw(" "),
-                Span::styled(entry.path.clone(), path_style),
-            ];
-            if comment_count > 0 {
-                spans.push(Span::styled(
-                    format!("  ◆{}", comment_count),
-                    Style::default().fg(t.warn).add_modifier(Modifier::BOLD),
-                ));
-            }
-            ListItem::new(Line::from(spans))
-        })
-        .collect();
+            ])));
+        }
+        let selected = index == app.selected;
+        let marker = if selected { ">" } else { " " };
+        let reviewed = app.session.is_reviewed(&app.review_key, &entry.path);
+        let color = section_color(entry.section, &t);
+        let comment_count = app
+            .comments
+            .items
+            .iter()
+            .filter(|comment| comment.path == entry.path)
+            .count();
+        let path_style = if selected {
+            Style::default().fg(color).add_modifier(Modifier::BOLD)
+        } else {
+            Style::default().fg(color)
+        };
+        let path_style = if reviewed {
+            path_style.add_modifier(Modifier::DIM)
+        } else {
+            path_style
+        };
+        let mut spans = vec![
+            Span::styled(
+                marker,
+                if selected {
+                    Style::default().fg(t.ok).add_modifier(Modifier::BOLD)
+                } else {
+                    Style::default().fg(t.dim)
+                },
+            ),
+            Span::raw(" "),
+            Span::styled("▌", Style::default().fg(color).add_modifier(Modifier::BOLD)),
+            Span::raw(" "),
+            Span::styled(
+                format!("{:>3}", status_label(&entry.status)),
+                Style::default().fg(status_color(&entry.status, &t)),
+            ),
+            Span::raw(" "),
+            Span::styled(
+                if reviewed { "✓" } else { " " },
+                if reviewed {
+                    Style::default().fg(t.ok).add_modifier(Modifier::BOLD)
+                } else {
+                    Style::default().fg(t.dim)
+                },
+            ),
+            Span::raw(" "),
+            Span::styled(entry.path.clone(), path_style),
+        ];
+        if comment_count > 0 {
+            spans.push(Span::styled(
+                format!("  ◆{}", comment_count),
+                Style::default().fg(t.warn).add_modifier(Modifier::BOLD),
+            ));
+        }
+        items.push(ListItem::new(Line::from(spans)));
+    }
     let mut staged = 0usize;
     let mut unstaged = 0usize;
     let mut untracked = 0usize;
@@ -640,7 +681,9 @@ fn draw_files(frame: &mut Frame, app: &App, area: Rect) {
                 .add_modifier(Modifier::BOLD | Modifier::UNDERLINED),
         );
     let mut state = ListState::default();
-    state.select(Some(app.selected));
+    let rows = file_rows(app);
+    let selected_row = rows.iter().position(|row| *row == Some(app.selected));
+    state.select(selected_row);
     frame.render_stateful_widget(list, area, &mut state);
     app.files_area
         .set(Some((area.x, area.y, area.width, area.height)));
@@ -1280,6 +1323,16 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn file_list_groups_sections_with_headers() {
+        let mut app = pager_app();
+        assert_eq!(file_rows(&app), vec![None, Some(0)]);
+        app.view = View::Git;
+        let buffer = render_at(&app, 80, 24);
+        let text: String = (0..24).map(|row| row_text(&buffer, row)).collect();
+        assert!(text.contains("REVIEW 1"));
     }
 
     #[test]

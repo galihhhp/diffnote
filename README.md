@@ -6,7 +6,7 @@ Repo: [github.com/galihhhp/diffnote](https://github.com/galihhhp/diffnote)
 
 It combines a focused one-file-at-a-time review (like `reviewr`) with a git panel (like `lazygit`). By default it shows the file list, a split diff, and the comment list. Each pane can be toggled.
 
-Works in any terminal. Agent delivery works through Rex, tmux, a filesystem inbox, or the clipboard. Opening a file in your editor and spawning a new agent tab work in Rex and tmux.
+Works in any terminal. Agent delivery works through Rex, tmux, a filesystem inbox, or the clipboard. Opening a file in your editor and spawning a new agent tab work in Rex, tmux, and zellij.
 
 ## Install
 
@@ -34,7 +34,7 @@ Only `git` is required at runtime:
 | --- | --- |
 | Core review/staging/commit | `git` |
 | Send to a running agent | `rex` or `tmux` |
-| New agent tab / editor open | `rex` or `tmux` |
+| New agent tab / editor open | `rex`, `tmux`, or `zellij` |
 | Clipboard target | `pbcopy` (macOS), `wl-copy`, `xclip`, or `xsel` |
 | Editor open | `$EDITOR` / `$VISUAL` (default `nvim`) |
 
@@ -146,9 +146,9 @@ diffnote check                  # exits 1 while comments stay open, for CI
 
 `resolve` and `wontfix` close a comment. `review reply` records the answer and ships it in the next payload as `You replied: …`. `check` lists open comments and exits 1 if any remain.
 
-## Terminals without Rex or tmux
+## Terminals without Rex, tmux, or zellij
 
-Rex and tmux are the only targets that type into a live pane. Everywhere else the picker falls back to:
+Rex and tmux can also enumerate running panes, so they appear in the send picker. Zellij exposes no pane list from its CLI, so it only powers new tabs and editor opens. Everywhere else the picker falls back to:
 
 | Target | Needs | What it does |
 | --- | --- | --- |
@@ -156,7 +156,7 @@ Rex and tmux are the only targets that type into a live pane. Everywhere else th
 | `inbox` | `inbox` in `adapters` | Writes a markdown payload to `.diffnote/inbox/` |
 | `headless` | `spawn_command` set | Runs your agent CLI detached, with the payload as a file |
 
-"New tab" appears only inside Rex or tmux. For a plain terminal, set a headless command:
+"New tab" appears only inside Rex, tmux, or zellij. For a plain terminal, set a headless command:
 
 ```toml
 spawn_command = 'claude -p "$(cat {file})"'
@@ -186,7 +186,7 @@ One self-contained HTML file: colored diff per file, comments underneath.
 | Setting | Meaning |
 | --- | --- |
 | `agents` | Process names diffnote recognizes when detecting running agents |
-| `adapters` | Delivery backends: `rex`, `tmux`, `inbox`, `clipboard` |
+| `adapters` | Delivery backends: `rex`, `tmux`, `zellij`, `inbox`, `clipboard` |
 | `send_mode` | `submit` presses Enter, `queue` only pastes |
 | `clipboard_command` | Any program reading stdin; auto-detected across macOS/Wayland/X11 |
 | `editor_command` | Overridden by `$DIFFNOTE_NVIM`, then `$VISUAL`, then `$EDITOR` |

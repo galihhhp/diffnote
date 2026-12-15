@@ -1,7 +1,7 @@
 send_mode = "submit"
 split = true
 show_comments = true
-adapters = ["rex", "tmux", "inbox", "clipboard"]
+adapters = ["rex", "tmux", "zellij", "inbox", "clipboard"]
 agents = ["pi", "claude"]
 
 new_tab_agent = "pi"
